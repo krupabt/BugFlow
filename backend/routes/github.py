@@ -22,7 +22,8 @@ def is_admin(user):
 @github_bp.route("/status", methods=["GET"])
 def get_github_status():
     """Return genuine, verified GitHub connection status and repository metadata."""
-    status_data = GitHubService.get_status()
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
+    status_data = GitHubService.get_status(force_refresh=refresh)
     return jsonify(status_data), 200
 
 
@@ -67,15 +68,17 @@ def list_commits():
     """List real commits from the connected GitHub repository."""
     limit = request.args.get("limit", 30, type=int)
     branch = request.args.get("branch")
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
 
-    result = GitHubService.get_commits(limit=limit, branch=branch)
+    result = GitHubService.get_commits(limit=limit, branch=branch, force_refresh=refresh)
     return jsonify(result), 200
 
 
 @github_bp.route("/branches", methods=["GET"])
 def list_branches():
     """List real repository branches from GitHub API."""
-    result = GitHubService.get_branches()
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
+    result = GitHubService.get_branches(force_refresh=refresh)
     return jsonify(result), 200
 
 

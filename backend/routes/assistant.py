@@ -1,5 +1,4 @@
 from flask import Blueprint, request, jsonify
-from services.recommender import recommender
 
 assistant_bp = Blueprint("assistant", __name__, url_prefix="/api/assistant")
 
@@ -13,6 +12,7 @@ def get_similar():
     if not title:
         return jsonify({"error": "Issue title is required for similarity analysis"}), 400
         
+    from services.recommender import recommender
     analysis = recommender.find_similar_issues(
         query_title=title,
         query_description=description,

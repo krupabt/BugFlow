@@ -1,10 +1,10 @@
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from datetime import datetime
+import sqlalchemy as sa
 from extensions import db
 from models.project import Project, project_members
 from models.user import User
-from models.sprint import Sprint
 from models.sprint import Sprint
 from models.issue import Issue
 from services.access_control import (
@@ -34,17 +34,103 @@ def get_projects():
         query = query.filter(Project.lifecycle_status == status)
         
     projects = query.order_by(Project.id.asc()).all()
+    project_ids = [p.id for p in projects]
+
+    # 1. Bulk member counts in a single query
+    member_counts = {}
+    if project_ids:
+        mc_rows = db.session.query(
+            project_members.c.project_id,
+            sa.func.count(project_members.c.user_id)
+        ).filter(project_members.c.project_id.in_(project_ids)).group_by(project_members.c.project_id).all()
+        member_counts = {row[0]: row[1] for row in mc_rows}
+
+    # 2. Bulk issue stats in a single query
+    bulk_stats = {}
+    if include_stats and project_ids:
+        raw_counts = db.session.query(
+            Issue.project_id,
+            Issue.status,
+            sa.func.count(Issue.id)
+        ).filter(Issue.project_id.in_(project_ids)).group_by(Issue.project_id, Issue.status).all()
+        for pid in project_ids:
+            bulk_stats[pid] = {
+                "total_issues": 0,
+                "open_issues": 0,
+                "in_progress_issues": 0,
+                "testing_issues": 0,
+                "resolved_issues": 0,
+                "closed_issues": 0,
+                "progress_percentage": 0.0
+            }
+        for pid, st, cnt in raw_counts:
+            if pid not in bulk_stats:
+                continue
+            bulk_stats[pid]["total_issues"] += cnt
+            if st == "Open":
+                bulk_stats[pid]["open_issues"] += cnt
+            elif st == "In Progress":
+                bulk_stats[pid]["in_progress_issues"] += cnt
+            elif st == "Testing":
+                bulk_stats[pid]["testing_issues"] += cnt
+            elif st == "Resolved":
+                bulk_stats[pid]["resolved_issues"] += cnt
+            elif st == "Closed":
+                bulk_stats[pid]["closed_issues"] += cnt
+                bulk_stats[pid]["resolved_issues"] += cnt
+        for pid, s in bulk_stats.items():
+            tot = s["total_issues"]
+            res = s["resolved_issues"]
+            s["progress_percentage"] = round((res / tot * 100), 1) if tot > 0 else 0.0
+
+    # 3. Role-specific bulk metrics for Developer / Tester
+    dev_assigned = {}
+    dev_completed = {}
+    tester_reported = {}
+    tester_testing = {}
+    if role == "DEVELOPER" and project_ids:
+        da_rows = db.session.query(
+            Issue.project_id,
+            Issue.status,
+            sa.func.count(Issue.id)
+        ).filter(
+            Issue.project_id.in_(project_ids),
+            Issue.assigned_to == user.id
+        ).group_by(Issue.project_id, Issue.status).all()
+        for pid, st, cnt in da_rows:
+            dev_assigned[pid] = dev_assigned.get(pid, 0) + cnt
+            if st in ["Resolved", "Closed"]:
+                dev_completed[pid] = dev_completed.get(pid, 0) + cnt
+    elif role == "TESTER" and project_ids:
+        tr_rows = db.session.query(
+            Issue.project_id,
+            sa.func.count(Issue.id)
+        ).filter(
+            Issue.project_id.in_(project_ids),
+            (Issue.reported_by == user.id) | (Issue.created_by == user.id)
+        ).group_by(Issue.project_id).all()
+        tester_reported = {r[0]: r[1] for r in tr_rows}
+
+        tt_rows = db.session.query(
+            Issue.project_id,
+            sa.func.count(Issue.id)
+        ).filter(
+            Issue.project_id.in_(project_ids),
+            Issue.status == "Testing"
+        ).group_by(Issue.project_id).all()
+        tester_testing = {r[0]: r[1] for r in tt_rows}
+
     result = []
     for p in projects:
-        d = p.to_dict(include_stats=include_stats)
+        p_stats = bulk_stats.get(p.id) if include_stats else None
+        p_mc = member_counts.get(p.id, 0)
+        d = p.to_dict(include_stats=include_stats, precomputed_stats=p_stats, precomputed_member_count=p_mc)
         if role == "DEVELOPER":
-            d["my_assigned_issues"] = Issue.query.filter_by(project_id=p.id, assigned_to=user.id).count()
-            d["my_completed_issues"] = Issue.query.filter_by(project_id=p.id, assigned_to=user.id).filter(Issue.status.in_(["Resolved", "Closed"])).count()
+            d["my_assigned_issues"] = dev_assigned.get(p.id, 0)
+            d["my_completed_issues"] = dev_completed.get(p.id, 0)
         elif role == "TESTER":
-            d["my_reported_issues"] = Issue.query.filter_by(project_id=p.id).filter(
-                (Issue.reported_by == user.id) | (Issue.created_by == user.id)
-            ).count()
-            d["my_verification_issues"] = Issue.query.filter_by(project_id=p.id, status="Testing").count()
+            d["my_reported_issues"] = tester_reported.get(p.id, 0)
+            d["my_verification_issues"] = tester_testing.get(p.id, 0)
         result.append(d)
     return jsonify(result), 200
 

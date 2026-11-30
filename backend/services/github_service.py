@@ -3,6 +3,8 @@ import hmac
 import hashlib
 import base64
 import re
+import time
+import threading
 import requests
 from datetime import datetime, timezone
 from cryptography.fernet import Fernet
@@ -36,6 +38,35 @@ def decrypt_token(encrypted_token: str) -> str:
 
 
 class GitHubService:
+    _cache = {}
+    _cache_lock = threading.Lock()
+
+    @classmethod
+    def _get_cache(cls, key: str):
+        with cls._cache_lock:
+            entry = cls._cache.get(key)
+            if entry and entry["expires_at"] > time.time():
+                return entry["data"]
+            if entry:
+                del cls._cache[key]
+            return None
+
+    @classmethod
+    def _set_cache(cls, key: str, data, ttl_seconds: int):
+        with cls._cache_lock:
+            cls._cache[key] = {
+                "expires_at": time.time() + ttl_seconds,
+                "data": data
+            }
+
+    @classmethod
+    def clear_cache(cls, key: str = None):
+        with cls._cache_lock:
+            if key:
+                cls._cache.pop(key, None)
+            else:
+                cls._cache.clear()
+
     @staticmethod
     def get_active_integration() -> GithubIntegration:
         """Get or initialize the GitHub integration record."""
@@ -134,8 +165,13 @@ class GitHubService:
             return {"valid": False, "error": f"Network error connecting to GitHub API: {str(e)}"}
 
     @classmethod
-    def get_status(cls):
-        """Get the real, verified connection status to GitHub."""
+    def get_status(cls, force_refresh: bool = False):
+        """Get the real, verified connection status to GitHub with in-memory TTL caching."""
+        if not force_refresh:
+            cached = cls._get_cache("status")
+            if cached is not None:
+                return cached
+
         creds = cls.get_credentials()
         integration = cls.get_active_integration()
         token = creds.get("token")
@@ -201,7 +237,7 @@ class GitHubService:
         # Count linked issues in database
         linked_issues_count = db.session.query(IssueCommitLink.issue_id).distinct().count()
 
-        return {
+        status_result = {
             "status": "Connected",
             "connected": True,
             "owner": owner,
@@ -218,10 +254,13 @@ class GitHubService:
             "linked_issues_count": linked_issues_count,
             "last_synced_at": integration.last_synced_at.isoformat()
         }
+        cls._set_cache("status", status_result, 300)
+        return status_result
 
     @classmethod
     def connect(cls, token: str, owner: str = "krupabt", repo: str = "BugFlow", webhook_secret: str = None):
         """Connect repository using provided token."""
+        cls.clear_cache()
         test_result = cls.test_token(token, owner, repo)
         if not test_result.get("valid"):
             return {"success": False, "error": test_result.get("error")}
@@ -255,6 +294,7 @@ class GitHubService:
     @classmethod
     def disconnect(cls):
         """Disconnect GitHub repository integration."""
+        cls.clear_cache()
         integration = cls.get_active_integration()
         integration.encrypted_token = None
         integration.status = "NOT_CONNECTED"
@@ -264,8 +304,14 @@ class GitHubService:
         return {"success": True, "message": "GitHub repository integration disconnected."}
 
     @classmethod
-    def get_commits(cls, limit: int = 30, branch: str = None):
-        """Retrieve real commits from GitHub API."""
+    def get_commits(cls, limit: int = 30, branch: str = None, force_refresh: bool = False):
+        """Retrieve real commits from GitHub API with caching."""
+        cache_key = f"commits:{limit}:{branch}"
+        if not force_refresh:
+            cached = cls._get_cache(cache_key)
+            if cached is not None:
+                return cached
+
         creds = cls.get_credentials()
         token = creds.get("token")
         owner = creds.get("owner", "krupabt")
@@ -316,13 +362,21 @@ class GitHubService:
                     "status": "Verified"
                 })
 
-            return {"connected": True, "commits": formatted, "count": len(formatted)}
+            result = {"connected": True, "commits": formatted, "count": len(formatted)}
+            cls._set_cache(cache_key, result, 180)
+            return result
         except requests.RequestException as e:
             return {"connected": False, "commits": [], "error": f"Failed to connect to GitHub: {str(e)}"}
 
     @classmethod
-    def get_branches(cls):
-        """Retrieve real repository branches from GitHub API."""
+    def get_branches(cls, force_refresh: bool = False):
+        """Retrieve real repository branches from GitHub API with caching."""
+        cache_key = "branches"
+        if not force_refresh:
+            cached = cls._get_cache(cache_key)
+            if cached is not None:
+                return cached
+
         creds = cls.get_credentials()
         token = creds.get("token")
         owner = creds.get("owner", "krupabt")
@@ -345,13 +399,20 @@ class GitHubService:
                     "short_sha": (b.get("commit", {}).get("sha") or "")[:7],
                     "protected": b.get("protected", False)
                 })
-            return {"connected": True, "branches": formatted, "count": len(formatted)}
+            result = {"connected": True, "branches": formatted, "count": len(formatted)}
+            cls._set_cache(cache_key, result, 300)
+            return result
         except requests.RequestException as e:
             return {"connected": False, "branches": [{"name": "main"}], "error": str(e)}
 
     @classmethod
     def get_commit_details(cls, commit_sha: str):
-        """Retrieve real commit details and unified diff from GitHub API."""
+        """Retrieve real commit details and unified diff from GitHub API with caching."""
+        cache_key = f"commit:{commit_sha}"
+        cached = cls._get_cache(cache_key)
+        if cached is not None:
+            return cached
+
         creds = cls.get_credentials()
         token = creds.get("token")
         owner = creds.get("owner", "krupabt")
@@ -392,7 +453,7 @@ class GitHubService:
                     "patch": f.get("patch")
                 })
 
-            return {
+            result = {
                 "commit_id": data.get("sha"),
                 "short_sha": data.get("sha", "")[:7],
                 "commit_message": commit_info.get("message"),
@@ -407,6 +468,8 @@ class GitHubService:
                 "diff_content": diff_content,
                 "files_summary": files_summary
             }
+            cls._set_cache(cache_key, result, 600)
+            return result
         except requests.RequestException as e:
             return {"error": f"Failed to retrieve commit details: {str(e)}"}
 
@@ -522,8 +585,14 @@ class GitHubService:
     # =========================================================================
 
     @classmethod
-    def get_actions_workflows(cls):
-        """Retrieve real GitHub Actions workflows."""
+    def get_actions_workflows(cls, force_refresh: bool = False):
+        """Retrieve real GitHub Actions workflows with caching."""
+        cache_key = "workflows"
+        if not force_refresh:
+            cached = cls._get_cache(cache_key)
+            if cached is not None:
+                return cached
+
         creds = cls.get_credentials()
         token = creds.get("token")
         owner = creds.get("owner", "krupabt")
@@ -538,13 +607,21 @@ class GitHubService:
             if res.status_code != 200:
                 return {"connected": False, "workflows": [], "error": f"Failed to fetch workflows (HTTP {res.status_code})"}
             data = res.json()
-            return {"connected": True, "workflows": data.get("workflows", []), "total_count": data.get("total_count", 0)}
+            result = {"connected": True, "workflows": data.get("workflows", []), "total_count": data.get("total_count", 0)}
+            cls._set_cache(cache_key, result, 300)
+            return result
         except requests.RequestException as e:
             return {"connected": False, "workflows": [], "error": str(e)}
 
     @classmethod
-    def get_actions_runs(cls, limit: int = 15, branch: str = None):
-        """Retrieve real workflow runs from GitHub Actions."""
+    def get_actions_runs(cls, limit: int = 15, branch: str = None, force_refresh: bool = False):
+        """Retrieve real workflow runs from GitHub Actions with caching."""
+        cache_key = f"actions_runs:{limit}:{branch}"
+        if not force_refresh:
+            cached = cls._get_cache(cache_key)
+            if cached is not None:
+                return cached
+
         creds = cls.get_credentials()
         token = creds.get("token")
         owner = creds.get("owner", "krupabt")
@@ -631,7 +708,9 @@ class GitHubService:
                     "triggered_by": (r.get("actor") or {}).get("login") or "GitHub Actions"
                 })
 
-            return {"connected": True, "runs": formatted, "count": len(formatted), "total_count": data.get("total_count", 0)}
+            result = {"connected": True, "runs": formatted, "count": len(formatted), "total_count": data.get("total_count", 0)}
+            cls._set_cache(cache_key, result, 120)
+            return result
         except requests.RequestException as e:
             return {"connected": False, "runs": [], "error": f"Failed to retrieve workflow runs: {str(e)}"}
 

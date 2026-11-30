@@ -78,6 +78,7 @@ class Issue(db.Model):
             "status": self.status,
             "issue_type": self.issue_type,
             "resolution": self.resolution,
+            "module": self.affected_module or self.component or "Other",
             "affected_module": self.affected_module or self.component or "Other",
             "component": self.component or "",
             "environment": self.environment or "",

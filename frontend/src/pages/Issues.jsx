@@ -46,6 +46,12 @@ const AFFECTED_MODULES = [
   "Other"
 ];
 
+let cachedIssuesLookups = null;
+let cachedIssuesData = null;
+let cachedIssuesTotal = 0;
+let cachedIssuesPages = 1;
+let cachedIssuesSummary = null;
+
 export default function Issues() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -89,13 +95,13 @@ export default function Issues() {
   const [testerReportedCount, setTesterReportedCount] = useState(0);
   const [testerTestsCount, setTesterTestsCount] = useState(0);
 
-  const [issues, setIssues] = useState([]);
-  const [total, setTotal] = useState(0);
+  const [issues, setIssues] = useState(() => cachedIssuesData || []);
+  const [total, setTotal] = useState(() => cachedIssuesTotal || 0);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [totalPages, setTotalPages] = useState(() => cachedIssuesPages || 1);
+  const [loading, setLoading] = useState(() => !cachedIssuesData);
   const [viewMode, setViewMode] = useState('table'); // 'table' | 'kanban'
-  const [summaryStats, setSummaryStats] = useState({
+  const [summaryStats, setSummaryStats] = useState(() => cachedIssuesSummary || {
     total: 0,
     open: 0,
     in_progress: 0,
@@ -105,9 +111,9 @@ export default function Issues() {
   });
 
   // Lookups
-  const [projects, setProjects] = useState([]);
-  const [developers, setDevelopers] = useState([]);
-  const [sprints, setSprints] = useState([]);
+  const [projects, setProjects] = useState(() => cachedIssuesLookups?.projects || []);
+  const [developers, setDevelopers] = useState(() => cachedIssuesLookups?.developers || []);
+  const [sprints, setSprints] = useState(() => cachedIssuesLookups?.sprints || []);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -155,15 +161,21 @@ export default function Issues() {
   const [resolutionSummary, setResolutionSummary] = useState('');
   const [selectedAssignee, setSelectedAssignee] = useState('');
 
-  // Initial lookup loading
+  // Initial lookup loading with memory cache
   useEffect(() => {
     async function fetchLookups() {
+      if (cachedIssuesLookups) {
+        setProjects(cachedIssuesLookups.projects);
+        setDevelopers(cachedIssuesLookups.developers);
+        setSprints(cachedIssuesLookups.sprints);
+      }
       try {
         const [projRes, devRes, spRes] = await Promise.all([
           api.getProjects({ include_stats: false }),
           api.getUsers({ active: 'true' }),
           api.getSprints()
         ]);
+        cachedIssuesLookups = { projects: projRes, developers: devRes, sprints: spRes };
         setProjects(projRes);
         setDevelopers(devRes);
         setSprints(spRes);
@@ -176,7 +188,7 @@ export default function Issues() {
 
   // Fetch issues
   const loadIssues = async () => {
-    setLoading(true);
+    if (!cachedIssuesData) setLoading(true);
     try {
       const params = {
         page: viewMode === 'kanban' ? 1 : page,
@@ -205,10 +217,14 @@ export default function Issues() {
       }
 
       const res = await api.getIssues(params);
+      cachedIssuesData = res.issues || [];
+      cachedIssuesTotal = res.total || 0;
+      cachedIssuesPages = res.pages || 1;
       setIssues(res.issues || []);
       setTotal(res.total || 0);
       setTotalPages(res.pages || 1);
       if (res.summary) {
+        cachedIssuesSummary = res.summary;
         setSummaryStats(res.summary);
       }
       if (res.reported_count !== undefined) {

@@ -1,7 +1,85 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
+// In-memory cache for fast, smooth client-side navigation
+const apiCache = new Map();
+// In-flight request deduplication to prevent duplicate concurrent network calls
+const inFlightRequests = new Map();
+
+export function clearApiCache(prefix = '') {
+  if (!prefix) {
+    apiCache.clear();
+  } else {
+    for (const key of apiCache.keys()) {
+      if (key.includes(prefix)) {
+        apiCache.delete(key);
+      }
+    }
+  }
+}
+
+// TTL configuration per endpoint prefix (in milliseconds)
+const CACHE_CONFIG = {
+  '/dashboard/stats': 15000,
+  '/dashboard/recent-activity': 15000,
+  '/projects': 30000,
+  '/users': 60000,
+  '/sprints': 30000,
+  '/github': 60000,
+  '/cicd': 60000,
+  '/analytics': 30000,
+};
+
+function getTtlForEndpoint(endpoint) {
+  for (const [prefix, ttl] of Object.entries(CACHE_CONFIG)) {
+    if (endpoint.startsWith(prefix)) return ttl;
+  }
+  return 0;
+}
+
 async function request(endpoint, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const forceRefresh = options.forceRefresh || false;
   const token = localStorage.getItem('bugflow_token');
+  const cacheKey = `${endpoint}__${token ? token.slice(-16) : 'anon'}`;
+
+  // Invalidate relevant cache on mutating requests
+  if (!isGet) {
+    if (endpoint.includes('/issues')) {
+      clearApiCache('/issues');
+      clearApiCache('/dashboard');
+      clearApiCache('/analytics');
+      clearApiCache('/sprints');
+      clearApiCache('/projects');
+    } else if (endpoint.includes('/projects')) {
+      clearApiCache('/projects');
+      clearApiCache('/dashboard');
+    } else if (endpoint.includes('/sprints')) {
+      clearApiCache('/sprints');
+      clearApiCache('/dashboard');
+    } else if (endpoint.includes('/users')) {
+      clearApiCache('/users');
+    } else if (endpoint.includes('/github') || endpoint.includes('/cicd')) {
+      clearApiCache('/github');
+      clearApiCache('/cicd');
+      clearApiCache('/dashboard');
+    }
+  }
+
+  // Check client memory cache
+  const ttl = getTtlForEndpoint(endpoint);
+  if (isGet && ttl > 0 && !forceRefresh) {
+    const cached = apiCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < cached.ttl) {
+      return cached.data;
+    }
+  }
+
+  // In-flight deduplication
+  if (isGet && !forceRefresh && inFlightRequests.has(cacheKey)) {
+    return inFlightRequests.get(cacheKey);
+  }
+
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
@@ -10,28 +88,50 @@ async function request(endpoint, options = {}) {
   };
 
   const url = `${BASE_URL}${endpoint}`;
-  try {
-    const res = await fetch(url, { ...options, headers });
-    
-    // Check if response is a blob/file download
-    const contentType = res.headers.get('content-type') || '';
-    if (contentType.includes('application/octet-stream') || options.responseType === 'blob') {
-      if (!res.ok) {
-        throw new Error(`File download failed (${res.status})`);
-      }
-      return await res.blob();
-    }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const errorMsg = data.error || data.message || `Request failed (${res.status})`;
-      throw new Error(errorMsg);
+  const fetchPromise = (async () => {
+    try {
+      const res = await fetch(url, { ...options, headers });
+      
+      // Check if response is a blob/file download
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/octet-stream') || options.responseType === 'blob') {
+        if (!res.ok) {
+          throw new Error(`File download failed (${res.status})`);
+        }
+        return await res.blob();
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errorMsg = data.error || data.message || `Request failed (${res.status})`;
+        throw new Error(errorMsg);
+      }
+
+      if (isGet && ttl > 0) {
+        apiCache.set(cacheKey, {
+          timestamp: Date.now(),
+          ttl,
+          data,
+        });
+      }
+
+      return data;
+    } catch (err) {
+      console.error(`API Error on ${endpoint}:`, err);
+      throw err;
+    } finally {
+      if (isGet) {
+        inFlightRequests.delete(cacheKey);
+      }
     }
-    return data;
-  } catch (err) {
-    console.error(`API Error on ${endpoint}:`, err);
-    throw err;
+  })();
+
+  if (isGet) {
+    inFlightRequests.set(cacheKey, fetchPromise);
   }
+
+  return fetchPromise;
 }
 
 export const api = {
@@ -323,7 +423,10 @@ export const api = {
     }),
 
   // GitHub Integration (Milestone 3)
-  getGithubStatus: () => request('/github/status'),
+  getGithubStatus: (options = {}) => {
+    const q = options.forceRefresh ? '?refresh=true' : '';
+    return request(`/github/status${q}`, options);
+  },
   connectGithub: (data) =>
     request('/github/connect', {
       method: 'POST',
@@ -333,16 +436,23 @@ export const api = {
     request('/github/disconnect', {
       method: 'POST',
     }),
-  getGithubCommits: (params = {}) => {
+  getGithubCommits: (params = {}, options = {}) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') query.append(k, v);
     });
+    if (options.forceRefresh) query.append('refresh', 'true');
     const qs = query.toString();
-    return request(`/github/commits${qs ? `?${qs}` : ''}`);
+    return request(`/github/commits${qs ? `?${qs}` : ''}`, options);
   },
-  getGithubBranches: () => request('/github/branches'),
-  getIssueGithubActivity: (issueId) => request(`/github/issues/${issueId}/activity`),
+  getGithubBranches: (options = {}) => {
+    const q = options.forceRefresh ? '?refresh=true' : '';
+    return request(`/github/branches${q}`, options);
+  },
+  getIssueGithubActivity: (issueId, options = {}) => {
+    const q = options.forceRefresh ? '?refresh=true' : '';
+    return request(`/github/issues/${issueId}/activity${q}`, options);
+  },
   getCommitDetails: (commitId) => request(`/github/commits/${commitId}`),
   linkCommitToIssue: (issueId, commitSha) =>
     request(`/github/issues/${issueId}/link`, {
@@ -355,15 +465,22 @@ export const api = {
     }),
 
   // CI/CD Integration (Milestone 3)
-  getCicdStatus: () => request('/cicd/status'),
-  getCicdWorkflows: () => request('/cicd/workflows'),
-  getCicdRuns: (params = {}) => {
+  getCicdStatus: (options = {}) => {
+    const q = options.forceRefresh ? '?refresh=true' : '';
+    return request(`/cicd/status${q}`, options);
+  },
+  getCicdWorkflows: (options = {}) => {
+    const q = options.forceRefresh ? '?refresh=true' : '';
+    return request(`/cicd/workflows${q}`, options);
+  },
+  getCicdRuns: (params = {}, options = {}) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') query.append(k, v);
     });
+    if (options.forceRefresh) query.append('refresh', 'true');
     const qs = query.toString();
-    return request(`/cicd/runs${qs ? `?${qs}` : ''}`);
+    return request(`/cicd/runs${qs ? `?${qs}` : ''}`, options);
   },
   getCicdRun: (identifier) => request(`/cicd/runs/${identifier}`),
   getCicdLatest: () => request('/cicd/latest'),

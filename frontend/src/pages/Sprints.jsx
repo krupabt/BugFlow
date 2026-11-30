@@ -16,6 +16,9 @@ import {
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 
+let cachedSprintsData = null;
+let cachedSprintsProjects = null;
+
 export default function Sprints() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -24,11 +27,11 @@ export default function Sprints() {
   const normRole = (user?.role || '').toUpperCase().replace(/ /g, '_');
   const canManageSprint = normRole === 'ADMIN' || normRole === 'PROJECT_MANAGER';
 
-  const [sprints, setSprints] = useState([]);
-  const [projects, setProjects] = useState([]);
+  const [sprints, setSprints] = useState(() => cachedSprintsData || []);
+  const [projects, setProjects] = useState(() => cachedSprintsProjects || []);
   const [selectedProject, setSelectedProject] = useState(searchParams.get('project_id') || '');
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedSprintsData);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -44,12 +47,14 @@ export default function Sprints() {
   const [creating, setCreating] = useState(false);
 
   const loadData = async () => {
-    setLoading(true);
+    if (!cachedSprintsData) setLoading(true);
     try {
       const [spRes, projRes] = await Promise.all([
         api.getSprints({ project_id: selectedProject || undefined }),
         api.getProjects({ include_stats: false })
       ]);
+      cachedSprintsData = spRes;
+      cachedSprintsProjects = projRes;
       setSprints(spRes);
       setProjects(projRes);
     } catch (err) {

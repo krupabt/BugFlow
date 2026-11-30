@@ -70,16 +70,19 @@ def get_stats():
     if end_date:
         scoped_issues = scoped_issues.filter(sa.func.coalesce(Issue.created_date, sa.cast(Issue.created_at, sa.Date)) <= end_date)
 
-    # Scoped counts from PostgreSQL
-    total_users = User.query.filter_by(active=True).count() if role_raw == "ADMIN" else (db.session.query(sa.func.count(sa.distinct(Issue.assigned_to))).filter(Issue.id.in_(scoped_issues.with_entities(Issue.id))).scalar() or 1)
-    total_projects = scoped_projects.count()
-    total_issues = scoped_issues.count()
-    open_issues = scoped_issues.filter_by(status="Open").count()
-    in_progress = scoped_issues.filter_by(status="In Progress").count()
-    testing_issues = scoped_issues.filter_by(status="Testing").count()
-    resolved_issues = scoped_issues.filter_by(status="Resolved").count()
-    closed_issues = scoped_issues.filter_by(status="Closed").count()
+    # Scoped counts from PostgreSQL in a single grouped query
+    status_counts_rows = scoped_issues.with_entities(Issue.status, sa.func.count(Issue.id)).group_by(Issue.status).all()
+    s_dict = {row[0]: row[1] for row in status_counts_rows if row[0]}
+    open_issues = s_dict.get("Open", 0)
+    in_progress = s_dict.get("In Progress", 0)
+    testing_issues = s_dict.get("Testing", 0)
+    resolved_issues = s_dict.get("Resolved", 0)
+    closed_issues = s_dict.get("Closed", 0)
+    total_issues = sum(s_dict.values())
     resolved_total = resolved_issues + closed_issues
+
+    total_users = User.query.filter_by(active=True).count() if role_raw == "ADMIN" else (scoped_issues.filter(Issue.assigned_to.isnot(None)).with_entities(sa.func.count(sa.distinct(Issue.assigned_to))).scalar() or 1)
+    total_projects = scoped_projects.count()
 
     # Four Summary Cards for Admin Dashboard (Horizontal row)
     summary_cards = [
@@ -254,6 +257,13 @@ def get_stats():
 
     all_av_sprints = av_sprints_query.order_by(Sprint.project_id.asc(), Sprint.start_date.asc(), Sprint.id.asc()).all()
 
+    # Bulk count issues per sprint in a single query to eliminate N+1 queries
+    sprint_ids = [s.id for s in all_av_sprints]
+    sprint_issue_counts = {}
+    if sprint_ids:
+        raw_counts = db.session.query(Issue.sprint_id, sa.func.count(Issue.id)).filter(Issue.sprint_id.in_(sprint_ids)).group_by(Issue.sprint_id).all()
+        sprint_issue_counts = {c[0]: c[1] for c in raw_counts}
+
     response_data["available_sprints"] = [
         {
             "id": s.id,
@@ -265,7 +275,7 @@ def get_stats():
             "start_date": s.start_date.isoformat() if s.start_date else None,
             "end_date": s.end_date.isoformat() if s.end_date else None,
             "status": s.status,
-            "total_issues": s.issues.count()
+            "total_issues": sprint_issue_counts.get(s.id, 0)
         }
         for s in all_av_sprints
     ]
@@ -284,7 +294,39 @@ def get_stats():
         my_projects = scoped_projects.all()
         response_data["cards"] = summary_cards[:4]
         response_data["primary_stats"] = summary_cards[:4]
-        response_data["my_projects"] = [p.to_dict(include_stats=True) for p in my_projects]
+
+        # Bulk precomputed stats for PM projects
+        pm_proj_stats = {}
+        if my_project_ids:
+            raw_p_counts = db.session.query(
+                Issue.project_id,
+                Issue.status,
+                sa.func.count(Issue.id)
+            ).filter(Issue.project_id.in_(my_project_ids)).group_by(Issue.project_id, Issue.status).all()
+            for pid in my_project_ids:
+                pm_proj_stats[pid] = {
+                    "total_issues": 0, "open_issues": 0, "in_progress_issues": 0,
+                    "testing_issues": 0, "resolved_issues": 0, "closed_issues": 0, "progress_percentage": 0.0
+                }
+            for pid, st, cnt in raw_p_counts:
+                if pid in pm_proj_stats:
+                    pm_proj_stats[pid]["total_issues"] += cnt
+                    if st == "Open": pm_proj_stats[pid]["open_issues"] += cnt
+                    elif st == "In Progress": pm_proj_stats[pid]["in_progress_issues"] += cnt
+                    elif st == "Testing": pm_proj_stats[pid]["testing_issues"] += cnt
+                    elif st == "Resolved": pm_proj_stats[pid]["resolved_issues"] += cnt
+                    elif st == "Closed":
+                        pm_proj_stats[pid]["closed_issues"] += cnt
+                        pm_proj_stats[pid]["resolved_issues"] += cnt
+            for pid, s in pm_proj_stats.items():
+                tot = s["total_issues"]
+                res = s["resolved_issues"]
+                s["progress_percentage"] = round((res / tot * 100), 1) if tot > 0 else 0.0
+
+        response_data["my_projects"] = [
+            p.to_dict(include_stats=True, precomputed_stats=pm_proj_stats.get(p.id))
+            for p in my_projects
+        ]
 
         sprints = Sprint.query.filter(Sprint.project_id.in_(my_project_ids)).order_by(Sprint.start_date.desc().nullslast()).limit(6).all() if my_project_ids else []
         response_data["sprints_overview"] = [s.to_dict() for s in sprints]
@@ -312,14 +354,23 @@ def get_stats():
     recent_issues = scoped_issues.order_by(Issue.created_date.desc().nullslast(), Issue.created_at.desc().nullslast()).limit(10).all()
     response_data["recent_issues"] = [i.to_dict() for i in recent_issues]
 
-    # Recent Comments (Role-scoped)
-    comments = IssueComment.query.join(
-        Issue, IssueComment.issue_id == Issue.id
-    ).filter(
-        Issue.id.in_(scoped_issues.with_entities(Issue.id))
-    ).order_by(
-        IssueComment.created_at.desc(), IssueComment.id.desc()
-    ).limit(6).all()
+    # Recent Comments (Role-scoped with eager loading to prevent N+1 queries)
+    if role_raw in ["ADMIN", "ADMINISTRATOR"]:
+        comments = (
+            IssueComment.query
+            .options(db.joinedload(IssueComment.issue), db.joinedload(IssueComment.author))
+            .order_by(IssueComment.created_at.desc(), IssueComment.id.desc())
+            .limit(6).all()
+        )
+    else:
+        scoped_sub = scoped_issues.with_entities(Issue.id).subquery()
+        comments = (
+            IssueComment.query
+            .join(scoped_sub, IssueComment.issue_id == scoped_sub.c.id)
+            .options(db.joinedload(IssueComment.issue), db.joinedload(IssueComment.author))
+            .order_by(IssueComment.created_at.desc(), IssueComment.id.desc())
+            .limit(6).all()
+        )
     response_data["recent_comments"] = [
         {
             "id": c.id,
@@ -333,14 +384,23 @@ def get_stats():
         for c in comments
     ]
 
-    # Recent Attachments (Role-scoped)
-    attachments = IssueAttachment.query.join(
-        Issue, IssueAttachment.issue_id == Issue.id
-    ).filter(
-        Issue.id.in_(scoped_issues.with_entities(Issue.id))
-    ).order_by(
-        IssueAttachment.created_at.desc(), IssueAttachment.id.desc()
-    ).limit(6).all()
+    # Recent Attachments (Role-scoped with eager loading to prevent N+1 queries)
+    if role_raw in ["ADMIN", "ADMINISTRATOR"]:
+        attachments = (
+            IssueAttachment.query
+            .options(db.joinedload(IssueAttachment.issue), db.joinedload(IssueAttachment.uploader))
+            .order_by(IssueAttachment.created_at.desc(), IssueAttachment.id.desc())
+            .limit(6).all()
+        )
+    else:
+        scoped_sub = scoped_issues.with_entities(Issue.id).subquery()
+        attachments = (
+            IssueAttachment.query
+            .join(scoped_sub, IssueAttachment.issue_id == scoped_sub.c.id)
+            .options(db.joinedload(IssueAttachment.issue), db.joinedload(IssueAttachment.uploader))
+            .order_by(IssueAttachment.created_at.desc(), IssueAttachment.id.desc())
+            .limit(6).all()
+        )
     response_data["recent_attachments"] = [
         {
             "id": a.id,
@@ -356,7 +416,7 @@ def get_stats():
         for a in attachments
     ]
 
-    # Status distribution for charts
+    # Status distribution for charts (reusing s_dict from initial single grouped query)
     status_order = ["Open", "In Progress", "Testing", "Resolved", "Closed"]
     status_color_map = {
         "Open": "#E97862",
@@ -365,12 +425,7 @@ def get_stats():
         "Resolved": "#16A34A",
         "Closed": "#64748B"
     }
-    raw_status = db.session.query(Issue.status, sa.func.count(Issue.id)).filter(
-        Issue.id.in_(scoped_issues.with_entities(Issue.id))
-    ).group_by(Issue.status).all()
-
-    s_dict = dict(raw_status)
-    total_scoped = sum(s_dict.values())
+    total_scoped = total_issues
     response_data["status_distribution"] = [
         {
             "name": s,
@@ -407,16 +462,14 @@ def get_stats():
         for sev in severity_order
     ]
 
-    # Monthly Defect Trend (Created vs Resolved)
+    # Monthly Defect Trend (Created vs Resolved) - Direct projection on scoped_issues
     issue_dates = (
-        db.session.query(
+        scoped_issues.with_entities(
             Issue.id,
             Issue.status,
             sa.func.coalesce(Issue.created_date, sa.cast(Issue.created_at, sa.Date)),
             sa.func.coalesce(Issue.resolved_date, Issue.updated_date, sa.cast(Issue.updated_at, sa.Date))
-        )
-        .filter(Issue.id.in_(scoped_issues.with_entities(Issue.id)))
-        .all()
+        ).all()
     )
 
     months_map = {}
@@ -454,15 +507,14 @@ def get_stats():
         }]
     response_data["monthly_defect_trend"] = sorted_trend
 
-    # Quality Metrics
+    # Quality Metrics - Direct aggregation on scoped_issues
     avg_hours_val = (
-        db.session.query(sa.func.avg(Issue.resolution_time_hours))
-        .filter(
-            Issue.id.in_(scoped_issues.with_entities(Issue.id)),
+        scoped_issues.filter(
             Issue.status.in_(["Resolved", "Closed"]),
             Issue.resolution_time_hours.isnot(None),
             Issue.resolution_time_hours > 0
         )
+        .with_entities(sa.func.avg(Issue.resolution_time_hours))
         .scalar()
     )
     if avg_hours_val:
@@ -493,13 +545,12 @@ def get_stats():
         }
     }
 
-    # Top Modules by Defects
+    # Top Modules by Defects - Direct grouping on scoped_issues
     top_modules_raw = (
-        db.session.query(
+        scoped_issues.with_entities(
             sa.func.coalesce(Issue.affected_module, Issue.component, "General").label("module_name"),
             sa.func.count(Issue.id).label("issue_count")
         )
-        .filter(Issue.id.in_(scoped_issues.with_entities(Issue.id)))
         .group_by("module_name")
         .order_by(sa.desc("issue_count"))
         .limit(6)
@@ -517,20 +568,20 @@ def get_stats():
     # Recent Activity for Admin & scoped views
     recent_act_query = IssueStatusHistory.query
     if role_raw not in ["ADMIN", "ADMINISTRATOR"]:
+        scoped_sub_act = scoped_issues.with_entities(Issue.id).subquery()
         recent_act_query = recent_act_query.join(
-            Issue, IssueStatusHistory.issue_id == Issue.id
-        ).filter(
-            Issue.id.in_(scoped_issues.with_entities(Issue.id))
+            scoped_sub_act, IssueStatusHistory.issue_id == scoped_sub_act.c.id
         )
     recent_acts = recent_act_query.order_by(IssueStatusHistory.created_at.desc(), IssueStatusHistory.id.desc()).limit(8).all()
     response_data["recent_activity"] = [a.to_dict() for a in recent_acts]
 
-    # Project-wise issue count
-    project_counts = db.session.query(
-        Project.name, sa.func.count(Issue.id)
-    ).join(Issue, Issue.project_id == Project.id).filter(
-        Issue.id.in_(scoped_issues.with_entities(Issue.id))
-    ).group_by(Project.name).all()
+    # Project-wise issue count - Direct join on scoped_issues
+    project_counts = (
+        scoped_issues.join(Project, Issue.project_id == Project.id)
+        .with_entities(Project.name, sa.func.count(Issue.id))
+        .group_by(Project.name)
+        .all()
+    )
     response_data["project_issue_counts"] = [
         {"project": p, "count": c} for p, c in project_counts
     ]

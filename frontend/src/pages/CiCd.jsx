@@ -22,12 +22,16 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 
+let cachedCicdStatus = null;
+let cachedCicdRuns = null;
+let cachedTestResults = null;
+
 export default function CiCd() {
-  const [loading, setLoading] = useState(true);
-  const [runs, setRuns] = useState([]);
-  const [activeRun, setActiveRun] = useState(null);
-  const [cicdStatus, setCicdStatus] = useState(null);
-  const [testResultsData, setTestResultsData] = useState([]);
+  const [loading, setLoading] = useState(() => !cachedCicdStatus && !cachedCicdRuns);
+  const [runs, setRuns] = useState(() => cachedCicdRuns || []);
+  const [activeRun, setActiveRun] = useState(() => (cachedCicdRuns && cachedCicdRuns.length > 0 ? cachedCicdRuns[0] : null));
+  const [cicdStatus, setCicdStatus] = useState(() => cachedCicdStatus);
+  const [testResultsData, setTestResultsData] = useState(() => cachedTestResults || []);
   const [selectedBranch, setSelectedBranch] = useState('main');
   const [runningTests, setRunningTests] = useState(false);
   const [notice, setNotice] = useState('');
@@ -37,22 +41,26 @@ export default function CiCd() {
     loadPipelineData();
   }, []);
 
-  const loadPipelineData = async () => {
+  const loadPipelineData = async (forceRefresh = false) => {
     try {
-      setLoading(true);
+      if (!cachedCicdStatus && !cachedCicdRuns) setLoading(true);
       setError('');
       const [statusRes, runsRes, testsRes] = await Promise.all([
-        api.getCicdStatus().catch(() => ({ connected: false })),
-        api.getCicdRuns({ limit: 15 }),
+        api.getCicdStatus({ forceRefresh }).catch(() => ({ connected: false })),
+        api.getCicdRuns({ limit: 15 }, { forceRefresh }),
         api.getTestResults().catch(() => ({ test_results: [] }))
       ]);
+
+      cachedCicdStatus = statusRes;
+      cachedCicdRuns = runsRes.runs || [];
+      cachedTestResults = testsRes.test_results || [];
 
       setCicdStatus(statusRes);
       setRuns(runsRes.runs || []);
       setTestResultsData(testsRes.test_results || []);
 
       if (runsRes.runs && runsRes.runs.length > 0) {
-        setActiveRun(runsRes.runs[0]);
+        setActiveRun((prev) => prev || runsRes.runs[0]);
       }
     } catch (err) {
       console.error('Failed to load CI/CD data:', err);
@@ -68,7 +76,7 @@ export default function CiCd() {
       setNotice('Executing automated pytest suite and generating JUnit XML report...');
       const res = await api.runAutomatedTests();
       setNotice(res.message || 'Automated tests executed successfully!');
-      await loadPipelineData();
+      await loadPipelineData(true);
       setTimeout(() => setNotice(''), 5000);
     } catch (err) {
       console.error('Test execution failed:', err);
@@ -77,15 +85,6 @@ export default function CiCd() {
       setRunningTests(false);
     }
   };
-
-  if (loading) {
-    return (
-      <div className="page-container" style={{ padding: '32px', textAlign: 'center', color: '#64748B' }}>
-        <RefreshCw size={28} className="spin" style={{ margin: '0 auto 16px auto', display: 'block', color: '#2563EB' }} />
-        <h3>Loading CI/CD Pipeline Dashboard...</h3>
-      </div>
-    );
-  }
 
   const isConnected = cicdStatus?.connected === true;
   const hasRuns = runs.length > 0;

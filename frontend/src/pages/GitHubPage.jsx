@@ -26,16 +26,30 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 
+// Module-level caches for instant rendering & smooth page navigation
+let cachedGithubStatus = null;
+let cachedGithubBranches = null;
+let cachedGithubCommits = {};
+let cachedGithubRuns = null;
+
 export default function GitHubPage() {
   const { user } = useAuth();
   const isAdmin = (user?.role || '').toUpperCase().replace(/ /g, '_') === 'ADMIN';
 
-  const [loading, setLoading] = useState(true);
-  const [statusData, setStatusData] = useState(null);
-  const [branches, setBranches] = useState([]);
+  // Independent decoupled states - never block entire page
+  const [statusData, setStatusData] = useState(() => cachedGithubStatus);
+  const [statusLoading, setStatusLoading] = useState(() => !cachedGithubStatus);
+
+  const [branches, setBranches] = useState(() => cachedGithubBranches || [{ name: 'main' }]);
+  const [branchesLoading, setBranchesLoading] = useState(() => !cachedGithubBranches);
   const [selectedBranch, setSelectedBranch] = useState('main');
-  const [commits, setCommits] = useState([]);
-  const [latestRuns, setLatestRuns] = useState([]);
+
+  const [commits, setCommits] = useState(() => cachedGithubCommits['main'] || []);
+  const [commitsLoading, setCommitsLoading] = useState(() => !cachedGithubCommits['main']);
+
+  const [latestRuns, setLatestRuns] = useState(() => cachedGithubRuns || []);
+  const [runsLoading, setRunsLoading] = useState(() => !cachedGithubRuns);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedSha, setCopiedSha] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -55,42 +69,86 @@ export default function GitHubPage() {
   const [secretInput, setSecretInput] = useState('');
   const [connecting, setConnecting] = useState(false);
 
-  useEffect(() => {
-    loadGitHubOverview(selectedBranch);
-  }, [selectedBranch]);
-
-  const loadGitHubOverview = async (branch = 'main') => {
+  // Independent asynchronous fetchers
+  const fetchStatus = async (forceRefresh = false) => {
     try {
-      setLoading(true);
-      setError('');
-      const statusRes = await api.getGithubStatus();
-      setStatusData(statusRes);
-
-      if (statusRes.connected) {
-        // Parallel fetch branches, commits, and workflow runs
-        const [branchesRes, commitsRes, runsRes] = await Promise.all([
-          api.getGithubBranches().catch(() => ({ branches: [{ name: 'main' }] })),
-          api.getGithubCommits({ limit: 35, branch }).catch(() => ({ commits: [] })),
-          api.getCicdRuns({ limit: 5 }).catch(() => ({ runs: [] }))
-        ]);
-
-        if (branchesRes?.branches?.length > 0) {
-          setBranches(branchesRes.branches);
-        }
-        setCommits(commitsRes.commits || []);
-        setLatestRuns(runsRes.runs || []);
-      } else {
-        setCommits([]);
-        setBranches([{ name: 'main' }]);
-        setLatestRuns([]);
-      }
+      if (!cachedGithubStatus || forceRefresh) setStatusLoading(true);
+      const res = await api.getGithubStatus({ forceRefresh });
+      cachedGithubStatus = res;
+      setStatusData(res);
+      return res;
     } catch (err) {
-      console.error('Failed to load GitHub overview:', err);
-      setError(err.message || 'Failed to connect to GitHub service.');
+      console.warn('Status fetch error:', err);
+      if (!cachedGithubStatus) {
+        setError(err.message || 'Failed to verify GitHub connection.');
+      }
     } finally {
-      setLoading(false);
+      setStatusLoading(false);
     }
   };
+
+  const fetchBranches = async (forceRefresh = false) => {
+    try {
+      if (!cachedGithubBranches || forceRefresh) setBranchesLoading(true);
+      const res = await api.getGithubBranches({ forceRefresh });
+      if (res?.branches?.length > 0) {
+        cachedGithubBranches = res.branches;
+        setBranches(res.branches);
+      }
+      return res;
+    } catch (err) {
+      console.warn('Branches fetch error:', err);
+    } finally {
+      setBranchesLoading(false);
+    }
+  };
+
+  const fetchCommits = async (branch = 'main', forceRefresh = false) => {
+    try {
+      const hasCache = !!cachedGithubCommits[branch];
+      if (!hasCache || forceRefresh) setCommitsLoading(true);
+      const res = await api.getGithubCommits({ limit: 35, branch }, { forceRefresh });
+      const list = res?.commits || [];
+      cachedGithubCommits[branch] = list;
+      setCommits(list);
+      return res;
+    } catch (err) {
+      console.warn('Commits fetch error:', err);
+    } finally {
+      setCommitsLoading(false);
+    }
+  };
+
+  const fetchRuns = async (forceRefresh = false) => {
+    try {
+      if (!cachedGithubRuns || forceRefresh) setRunsLoading(true);
+      const res = await api.getCicdRuns({ limit: 5 }, { forceRefresh });
+      const list = res?.runs || [];
+      cachedGithubRuns = list;
+      setLatestRuns(list);
+      return res;
+    } catch (err) {
+      console.warn('Runs fetch error:', err);
+    } finally {
+      setRunsLoading(false);
+    }
+  };
+
+  // Initial mount: load all sections in parallel without blocking each other
+  useEffect(() => {
+    fetchStatus();
+    fetchBranches();
+    fetchCommits(selectedBranch);
+    fetchRuns();
+  }, []);
+
+  // When branch selector changes, only update commits for that branch
+  useEffect(() => {
+    if (cachedGithubCommits[selectedBranch]) {
+      setCommits(cachedGithubCommits[selectedBranch]);
+    }
+    fetchCommits(selectedBranch);
+  }, [selectedBranch]);
 
   const handleCopy = (sha) => {
     navigator.clipboard.writeText(sha);
@@ -98,12 +156,19 @@ export default function GitHubPage() {
     setTimeout(() => setCopiedSha(''), 2000);
   };
 
+  // Explicit manual Refresh button - forces fresh live data from GitHub API
   const handleSync = async () => {
     try {
       setSyncing(true);
-      setNotice('Verifying connection and fetching latest repository data...');
-      await loadGitHubOverview(selectedBranch);
-      setNotice('Repository status and commits updated from GitHub API.');
+      setNotice('Syncing live data from GitHub REST API...');
+      setError('');
+      await Promise.allSettled([
+        fetchStatus(true),
+        fetchBranches(true),
+        fetchCommits(selectedBranch, true),
+        fetchRuns(true),
+      ]);
+      setNotice('Repository status, commits, and workflows updated from GitHub API.');
       setTimeout(() => setNotice(''), 4000);
     } catch (err) {
       setError(err.message || 'Sync failed.');
@@ -142,10 +207,15 @@ export default function GitHubPage() {
         repo: repoInput.trim(),
         webhook_secret: secretInput.trim() || undefined
       });
+      // Clear client cache upon connection change
+      cachedGithubStatus = null;
+      cachedGithubBranches = null;
+      cachedGithubCommits = {};
+      cachedGithubRuns = null;
       setNotice(res.message || 'Successfully connected to GitHub repository!');
       setConnectModalOpen(false);
       setTokenInput('');
-      await loadGitHubOverview(selectedBranch);
+      await handleSync();
       setTimeout(() => setNotice(''), 5000);
     } catch (err) {
       setError(err.message || 'Failed to connect to GitHub. Check token and permissions.');
@@ -157,15 +227,22 @@ export default function GitHubPage() {
   const handleDisconnect = async () => {
     if (!window.confirm('Are you sure you want to disconnect this GitHub repository?')) return;
     try {
-      setLoading(true);
+      setStatusLoading(true);
       await api.disconnectGithub();
+      cachedGithubStatus = null;
+      cachedGithubBranches = null;
+      cachedGithubCommits = {};
+      cachedGithubRuns = null;
+      setCommits([]);
+      setBranches([{ name: 'main' }]);
+      setLatestRuns([]);
       setNotice('GitHub repository disconnected.');
-      await loadGitHubOverview(selectedBranch);
+      await fetchStatus(true);
       setTimeout(() => setNotice(''), 4000);
     } catch (err) {
       setError(err.message || 'Disconnect failed.');
     } finally {
-      setLoading(false);
+      setStatusLoading(false);
     }
   };
 
@@ -176,17 +253,8 @@ export default function GitHubPage() {
     (c.issue_id || '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  if (loading) {
-    return (
-      <div className="page-container" style={{ padding: '40px', textAlign: 'center', color: '#64748B' }}>
-        <RefreshCw size={32} className="spin" style={{ margin: '0 auto 16px auto', display: 'block', color: '#2563EB' }} />
-        <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#1E293B' }}>Connecting to GitHub REST API...</h3>
-        <p style={{ fontSize: '0.85rem', color: '#64748B' }}>Fetching live repository status, commits, and workflows</p>
-      </div>
-    );
-  }
-
   const isConnected = statusData?.connected === true;
+  const isCheckingStatus = statusLoading && !statusData;
 
   return (
     <div className="page-container" style={{ padding: '28px', maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -215,9 +283,9 @@ export default function GitHubPage() {
               </h1>
               <span
                 style={{
-                  background: isConnected ? '#ECFDF5' : '#FEF3C7',
-                  color: isConnected ? '#059669' : '#D97706',
-                  border: `1px solid ${isConnected ? '#A7F3D0' : '#FDE68A'}`,
+                  background: isCheckingStatus ? '#F1F5F9' : isConnected ? '#ECFDF5' : '#FEF3C7',
+                  color: isCheckingStatus ? '#64748B' : isConnected ? '#059669' : '#D97706',
+                  border: `1px solid ${isCheckingStatus ? '#E2E8F0' : isConnected ? '#A7F3D0' : '#FDE68A'}`,
                   borderRadius: '20px',
                   padding: '2px 10px',
                   fontSize: '0.74rem',
@@ -227,8 +295,15 @@ export default function GitHubPage() {
                   gap: '5px'
                 }}
               >
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: isConnected ? '#059669' : '#D97706' }} />
-                {isConnected ? 'Verified Connected' : 'Not Connected'}
+                <span
+                  style={{
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    background: isCheckingStatus ? '#94A3B8' : isConnected ? '#059669' : '#D97706'
+                  }}
+                />
+                {isCheckingStatus ? 'Checking Connection...' : isConnected ? 'Verified Connected' : 'Not Connected'}
               </span>
             </div>
             <p style={{ fontSize: '0.82rem', color: '#64748B', margin: '3px 0 0 0' }}>
@@ -285,10 +360,12 @@ export default function GitHubPage() {
             )
           )}
 
+          {/* Manual Refresh / Sync Button */}
           <button
             type="button"
             onClick={handleSync}
             disabled={syncing}
+            title="Force refresh live data from GitHub REST API"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -356,29 +433,37 @@ export default function GitHubPage() {
       >
         <div style={{ background: '#FFFFFF', padding: '18px 20px', borderRadius: '12px', border: '1px solid #E2E8F0', boxShadow: '0 2px 6px rgba(0,0,0,0.03)' }}>
           <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Target Repository</div>
-          <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <FolderGit2 size={20} color="#4F46E5" />
-            <span>{statusData?.repository_name || 'krupabt/BugFlow'}</span>
-          </div>
-          <div style={{ fontSize: '0.76rem', color: isConnected ? '#059669' : '#D97706', fontWeight: 700, marginTop: '4px' }}>
-            {isConnected ? '● Connected & Synced' : '● Not Connected'}
+          {isCheckingStatus ? (
+            <div className="skeleton-shimmer" style={{ width: '150px', height: '22px', marginTop: '8px', borderRadius: '6px' }} />
+          ) : (
+            <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <FolderGit2 size={20} color="#4F46E5" />
+              <span>{statusData?.repository_name || 'krupabt/BugFlow'}</span>
+            </div>
+          )}
+          <div style={{ fontSize: '0.76rem', color: isConnected ? '#059669' : isCheckingStatus ? '#64748B' : '#D97706', fontWeight: 700, marginTop: '4px' }}>
+            {isCheckingStatus ? 'Checking status...' : isConnected ? '● Connected & Synced' : '● Not Connected'}
           </div>
         </div>
 
         <div style={{ background: '#FFFFFF', padding: '18px 20px', borderRadius: '12px', border: '1px solid #E2E8F0', boxShadow: '0 2px 6px rgba(0,0,0,0.03)' }}>
           <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Authenticated Account</div>
-          <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {statusData?.user_avatar_url ? (
-              <img
-                src={statusData.user_avatar_url}
-                alt="GitHub Avatar"
-                style={{ width: '22px', height: '22px', borderRadius: '50%' }}
-              />
-            ) : null}
-            <span>{statusData?.authenticated_user || 'None'}</span>
-          </div>
+          {isCheckingStatus ? (
+            <div className="skeleton-shimmer" style={{ width: '110px', height: '22px', marginTop: '8px', borderRadius: '6px' }} />
+          ) : (
+            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {statusData?.user_avatar_url ? (
+                <img
+                  src={statusData.user_avatar_url}
+                  alt="GitHub Avatar"
+                  style={{ width: '22px', height: '22px', borderRadius: '50%' }}
+                />
+              ) : null}
+              <span>{statusData?.authenticated_user || 'None'}</span>
+            </div>
+          )}
           <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '4px' }}>
-            {isConnected ? 'Token verified via GitHub REST API' : 'No token active'}
+            {isCheckingStatus ? 'Verifying token...' : isConnected ? 'Token verified via GitHub REST API' : 'No token active'}
           </div>
         </div>
 
@@ -387,6 +472,7 @@ export default function GitHubPage() {
           <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <GitBranch size={20} color="#059669" />
             <code>{selectedBranch}</code>
+            {branchesLoading && <RefreshCw size={13} className="spin" style={{ color: '#2563EB', marginLeft: '4px' }} />}
           </div>
           <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '4px' }}>
             {branches.length} branch{branches.length !== 1 ? 'es' : ''} available
@@ -395,9 +481,13 @@ export default function GitHubPage() {
 
         <div style={{ background: '#FFFFFF', padding: '18px 20px', borderRadius: '12px', border: '1px solid #E2E8F0', boxShadow: '0 2px 6px rgba(0,0,0,0.03)' }}>
           <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Linked Issue Commits</div>
-          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#7C3AED', marginTop: '4px' }}>
-            {statusData?.linked_issues_count || 0}
-          </div>
+          {isCheckingStatus ? (
+            <div className="skeleton-shimmer" style={{ width: '45px', height: '26px', marginTop: '6px', borderRadius: '6px' }} />
+          ) : (
+            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#7C3AED', marginTop: '4px' }}>
+              {statusData?.linked_issues_count || 0}
+            </div>
+          )}
           <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '2px' }}>
             Last Synced: {statusData?.last_synced_at ? new Date(statusData.last_synced_at).toLocaleTimeString() : 'Just now'}
           </div>
@@ -405,7 +495,7 @@ export default function GitHubPage() {
       </div>
 
       {/* GitHub Actions Live Pipeline Overview */}
-      {isConnected && latestRuns.length > 0 && (
+      {(isConnected || isCheckingStatus || latestRuns.length > 0) && (
         <div
           style={{
             background: '#FFFFFF',
@@ -424,6 +514,7 @@ export default function GitHubPage() {
               <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
                 GitHub Actions CI/CD Pipeline Status
               </h3>
+              {runsLoading && <RefreshCw size={13} className="spin" style={{ color: '#2563EB' }} />}
             </div>
             <Link
               to="/cicd"
@@ -449,55 +540,80 @@ export default function GitHubPage() {
               gap: '12px'
             }}
           >
-            {latestRuns.slice(0, 3).map((run) => {
-              const isSuccess = (run.status || '').toUpperCase() === 'SUCCESS' || (run.conclusion || '').toUpperCase() === 'SUCCESS';
-              const isInProgress = (run.status || '').toUpperCase() === 'IN_PROGRESS';
-              return (
+            {runsLoading && latestRuns.length === 0 ? (
+              // Workflow Runs Skeletons
+              [1, 2, 3].map((n) => (
                 <div
-                  key={run.id || run.run_id}
+                  key={n}
                   style={{
                     background: '#F8FAFC',
                     border: '1px solid #E2E8F0',
                     borderRadius: '8px',
-                    padding: '12px 16px',
+                    padding: '14px 16px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '6px'
+                    gap: '10px'
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
-                      Run #{run.run_number || run.id}
-                    </span>
-                    <span
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: '4px',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        background: isSuccess ? '#DCFCE7' : isInProgress ? '#DBEAFE' : '#FEE2E2',
-                        color: isSuccess ? '#166534' : isInProgress ? '#1E40AF' : '#991B1B'
-                      }}
-                    >
-                      {isSuccess ? 'PASSED' : isInProgress ? 'RUNNING' : 'FAILED'}
-                    </span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <div className="skeleton-shimmer" style={{ width: '80px', height: '14px', borderRadius: '4px' }} />
+                    <div className="skeleton-shimmer" style={{ width: '60px', height: '14px', borderRadius: '4px' }} />
                   </div>
-                  <div style={{ fontSize: '0.78rem', color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {run.commit_message || run.name || 'CI/CD Automation'}
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: '#64748B', marginTop: '2px' }}>
-                    <span>Branch: <code>{run.branch || 'main'}</code></span>
-                    <span>{run.duration_seconds ? `${run.duration_seconds}s` : 'Realtime'}</span>
-                  </div>
+                  <div className="skeleton-shimmer" style={{ width: '85%', height: '14px', borderRadius: '4px' }} />
+                  <div className="skeleton-shimmer" style={{ width: '50%', height: '12px', borderRadius: '4px' }} />
                 </div>
-              );
-            })}
+              ))
+            ) : (
+              latestRuns.slice(0, 3).map((run) => {
+                const isSuccess = (run.status || '').toUpperCase() === 'SUCCESS' || (run.conclusion || '').toUpperCase() === 'SUCCESS';
+                const isInProgress = (run.status || '').toUpperCase() === 'IN_PROGRESS';
+                return (
+                  <div
+                    key={run.id || run.run_id}
+                    style={{
+                      background: '#F8FAFC',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      padding: '12px 16px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
+                        Run #{run.run_number || run.id}
+                      </span>
+                      <span
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          background: isSuccess ? '#DCFCE7' : isInProgress ? '#DBEAFE' : '#FEE2E2',
+                          color: isSuccess ? '#166534' : isInProgress ? '#1E40AF' : '#991B1B'
+                        }}
+                      >
+                        {isSuccess ? 'PASSED' : isInProgress ? 'RUNNING' : 'FAILED'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {run.commit_message || run.name || 'CI/CD Automation'}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: '#64748B', marginTop: '2px' }}>
+                      <span>Branch: <code>{run.branch || 'main'}</code></span>
+                      <span>{run.duration_seconds ? `${run.duration_seconds}s` : 'Realtime'}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}
 
-      {/* Commits List Table (if connected) */}
-      {isConnected ? (
+      {/* Commits List Table Section */}
+      {isConnected || isCheckingStatus ? (
         <div
           style={{
             background: '#FFFFFF',
@@ -521,10 +637,12 @@ export default function GitHubPage() {
             <div>
               <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <GitCommit size={20} color="#2563EB" />
-                Live Repository Commits ({filteredCommits.length})
+                <span>Live Repository Commits</span>
+                {commits.length > 0 && <span>({filteredCommits.length})</span>}
+                {commitsLoading && <RefreshCw size={14} className="spin" style={{ color: '#2563EB' }} />}
               </h3>
               <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                Retrieved directly via GitHub REST API from {statusData?.repository_name}
+                Retrieved directly via GitHub REST API from {statusData?.repository_name || 'krupabt/BugFlow'}
               </span>
             </div>
 
@@ -568,7 +686,47 @@ export default function GitHubPage() {
             </div>
           </div>
 
-          {filteredCommits.length === 0 ? (
+          {commitsLoading && commits.length === 0 ? (
+            // Commits Table Skeleton Rows
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+                <thead>
+                  <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569', fontWeight: 700, fontSize: '0.75rem', textTransform: 'uppercase' }}>
+                    <th style={{ padding: '12px 20px' }}>Commit SHA</th>
+                    <th style={{ padding: '12px 20px' }}>Commit Message</th>
+                    <th style={{ padding: '12px 20px' }}>Linked Defect</th>
+                    <th style={{ padding: '12px 20px' }}>Author</th>
+                    <th style={{ padding: '12px 20px' }}>Date</th>
+                    <th style={{ padding: '12px 20px', textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[1, 2, 3, 4, 5].map((idx) => (
+                    <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                      <td style={{ padding: '16px 20px' }}>
+                        <div className="skeleton-shimmer" style={{ width: '70px', height: '18px', borderRadius: '4px' }} />
+                      </td>
+                      <td style={{ padding: '16px 20px' }}>
+                        <div className="skeleton-shimmer" style={{ width: '280px', height: '16px', borderRadius: '4px' }} />
+                      </td>
+                      <td style={{ padding: '16px 20px' }}>
+                        <div className="skeleton-shimmer" style={{ width: '60px', height: '16px', borderRadius: '4px' }} />
+                      </td>
+                      <td style={{ padding: '16px 20px' }}>
+                        <div className="skeleton-shimmer" style={{ width: '100px', height: '16px', borderRadius: '4px' }} />
+                      </td>
+                      <td style={{ padding: '16px 20px' }}>
+                        <div className="skeleton-shimmer" style={{ width: '80px', height: '16px', borderRadius: '4px' }} />
+                      </td>
+                      <td style={{ padding: '16px 20px', textAlign: 'right' }}>
+                        <div className="skeleton-shimmer" style={{ width: '90px', height: '24px', borderRadius: '5px', marginLeft: 'auto' }} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : filteredCommits.length === 0 ? (
             <div style={{ padding: '36px', textAlign: 'center', color: '#64748B' }}>
               <p style={{ margin: '0 0 4px', fontWeight: 600 }}>No commits found matching query.</p>
             </div>
@@ -920,7 +1078,7 @@ export default function GitHubPage() {
                 </span>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div style={{ gridTemplateColumns: '1fr 1fr', display: 'grid', gap: '12px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '6px' }}>
                     Repository Owner

@@ -29,15 +29,34 @@ class Project(db.Model):
     def key(self):
         return str(self.id)
         
-    def to_dict(self, include_stats=False):
-        total_issues = self.issues.count() if include_stats else 0
-        resolved_issues = self.issues.filter(Issue.status.in_(["Resolved", "Closed"])).count() if include_stats else 0
-        open_issues = self.issues.filter_by(status="Open").count() if include_stats else 0
-        in_progress = self.issues.filter_by(status="In Progress").count() if include_stats else 0
-        testing = self.issues.filter_by(status="Testing").count() if include_stats else 0
-        closed = self.issues.filter_by(status="Closed").count() if include_stats else 0
-        
-        progress = round((resolved_issues / total_issues * 100), 1) if total_issues > 0 else 0.0
+    def to_dict(self, include_stats=False, precomputed_stats=None, precomputed_member_count=None):
+        if precomputed_stats is not None:
+            total_issues = precomputed_stats.get("total_issues", 0)
+            open_issues = precomputed_stats.get("open_issues", 0)
+            in_progress = precomputed_stats.get("in_progress_issues", 0)
+            testing = precomputed_stats.get("testing_issues", 0)
+            resolved_issues = precomputed_stats.get("resolved_issues", 0)
+            closed = precomputed_stats.get("closed_issues", 0)
+            progress = precomputed_stats.get("progress_percentage", round((resolved_issues / total_issues * 100), 1) if total_issues > 0 else 0.0)
+            include_stats = True
+        elif include_stats:
+            total_issues = self.issues.count()
+            resolved_issues = self.issues.filter(Issue.status.in_(["Resolved", "Closed"])).count()
+            open_issues = self.issues.filter_by(status="Open").count()
+            in_progress = self.issues.filter_by(status="In Progress").count()
+            testing = self.issues.filter_by(status="Testing").count()
+            closed = self.issues.filter_by(status="Closed").count()
+            progress = round((resolved_issues / total_issues * 100), 1) if total_issues > 0 else 0.0
+        else:
+            total_issues = 0
+            resolved_issues = 0
+            open_issues = 0
+            in_progress = 0
+            testing = 0
+            closed = 0
+            progress = 0.0
+
+        member_cnt = precomputed_member_count if precomputed_member_count is not None else self.members.count()
 
         data = {
             "id": str(self.id),
@@ -51,7 +70,7 @@ class Project(db.Model):
             "project_manager_name": self.project_manager.name if self.project_manager else "Unassigned",
             "created_date": self.created_date.isoformat() if self.created_date else (self.created_at.date().isoformat() if self.created_at else None),
             "created_at": self.created_at.isoformat() if self.created_at else None,
-            "member_count": self.members.count()
+            "member_count": member_cnt
         }
         if include_stats:
             data["stats"] = {

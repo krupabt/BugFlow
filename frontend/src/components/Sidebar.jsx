@@ -13,7 +13,7 @@ import {
   GitBranch,
   Workflow
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, getRoleDashboardPath } from '../context/AuthContext';
 
 export default function Sidebar() {
   const { user, logout } = useAuth();
@@ -38,9 +38,11 @@ export default function Sidebar() {
   const isTeamActive = pathname.startsWith('/team') || pathname.startsWith('/users');
   const isSettingsActive = pathname.startsWith('/settings');
 
+  const dashboardTarget = user ? getRoleDashboardPath(user.role) : '/admin/dashboard';
+
   // Menu items (GitHub & CI/CD)
   const navItems = [
-    { name: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard, active: isDashboardActive },
+    { name: 'Dashboard', path: dashboardTarget, icon: LayoutDashboard, active: isDashboardActive },
     { name: 'Projects', path: '/projects', icon: FolderGit2, active: isProjectsActive },
     { name: 'Issues', path: '/issues', icon: Bug, active: isIssuesActive },
     { name: 'Sprints', path: '/sprints', icon: Layers, active: isSprintsActive },
@@ -51,6 +53,10 @@ export default function Sidebar() {
     { name: 'Team', path: '/team', icon: Users, active: isTeamActive },
     { name: 'Settings', path: '/settings', icon: Settings, active: isSettingsActive }
   ];
+
+  const userInitial = user?.name ? user.name.charAt(0).toUpperCase() : 'K';
+  const userName = user?.name || 'Krupa';
+  const userRoleBadge = user?.role_display || (user?.role === 'ADMIN' ? 'Admin' : (user?.role || 'Admin'));
 
   return (
     <aside className="sidebar">
@@ -87,11 +93,11 @@ export default function Sidebar() {
         <div className="user-profile">
           <div className="user-info">
             <div className="user-avatar">
-              K
+              {userInitial}
             </div>
             <div className="user-meta">
-              <div className="user-name">Krupa</div>
-              <span className="user-role-badge">Admin</span>
+              <div className="user-name">{userName}</div>
+              <span className="user-role-badge">{userRoleBadge}</span>
             </div>
           </div>
           <button

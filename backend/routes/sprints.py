@@ -88,7 +88,21 @@ def get_sprints():
         query = query.filter(Sprint.status == status)
         
     sprints = query.order_by(Sprint.start_date.desc().nullslast()).all()
-    return jsonify([s.to_dict() for s in sprints]), 200
+    sprint_ids = [s.id for s in sprints]
+    bulk_counts = {}
+    if sprint_ids:
+        counts_rows = db.session.query(
+            Issue.sprint_id,
+            sa.func.count(Issue.id),
+            sa.func.count(sa.case((Issue.status.in_(["Resolved", "Closed"]), 1))),
+            sa.func.count(sa.case((Issue.status.in_(["In Progress", "Testing"]), 1)))
+        ).filter(
+            Issue.sprint_id.in_(sprint_ids)
+        ).group_by(Issue.sprint_id).all()
+        for r in counts_rows:
+            bulk_counts[r[0]] = (r[1], r[2], r[3])
+
+    return jsonify([s.to_dict(counts=bulk_counts.get(s.id, (0, 0, 0))) for s in sprints]), 200
 
 @sprints_bp.route("/<string:sprint_id>", methods=["GET"])
 @jwt_required()

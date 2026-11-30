@@ -21,8 +21,9 @@ def get_current_user():
 @cicd_bp.route("/status", methods=["GET"])
 def get_cicd_status():
     """Get GitHub Actions CI/CD connection and readiness status."""
-    gh_status = GitHubService.get_status()
-    workflows_res = GitHubService.get_actions_workflows()
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
+    gh_status = GitHubService.get_status(force_refresh=refresh)
+    workflows_res = GitHubService.get_actions_workflows(force_refresh=refresh)
     return jsonify({
         "connected": gh_status.get("connected", False),
         "repository_name": gh_status.get("repository_name", "krupabt/BugFlow"),
@@ -36,7 +37,8 @@ def get_cicd_status():
 @cicd_bp.route("/workflows", methods=["GET"])
 def list_workflows():
     """List real GitHub Actions workflows for the repository."""
-    result = GitHubService.get_actions_workflows()
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
+    result = GitHubService.get_actions_workflows(force_refresh=refresh)
     return jsonify(result), 200
 
 
@@ -45,9 +47,10 @@ def list_workflow_runs():
     """Retrieve real workflow runs from GitHub Actions API."""
     limit = request.args.get("limit", 15, type=int)
     branch = request.args.get("branch")
+    refresh = request.args.get("refresh", "").lower() in ["true", "1"]
     
     # Check live GitHub Actions runs
-    result = GitHubService.get_actions_runs(limit=limit, branch=branch)
+    result = GitHubService.get_actions_runs(limit=limit, branch=branch, force_refresh=refresh)
     if result.get("connected") and len(result.get("runs", [])) > 0:
         return jsonify(result), 200
 

@@ -223,13 +223,16 @@ def get_issues():
     if project_id and project_id != "All":
         base_scoped = base_scoped.filter(Issue.project_id == project_id)
         
+    # Single grouped query for summary counts to reduce 6 round-trips to 1
+    status_counts_rows = base_scoped.with_entities(Issue.status, sa.func.count(Issue.id)).group_by(Issue.status).all()
+    s_map = {row[0]: row[1] for row in status_counts_rows if row[0]}
     summary_counts = {
-        "total": base_scoped.count(),
-        "open": base_scoped.filter(Issue.status == "Open").count(),
-        "in_progress": base_scoped.filter(Issue.status == "In Progress").count(),
-        "resolved": base_scoped.filter(Issue.status == "Resolved").count(),
-        "closed": base_scoped.filter(Issue.status == "Closed").count(),
-        "testing": base_scoped.filter(Issue.status == "Testing").count(),
+        "total": sum(s_map.values()),
+        "open": s_map.get("Open", 0),
+        "in_progress": s_map.get("In Progress", 0),
+        "resolved": s_map.get("Resolved", 0),
+        "closed": s_map.get("Closed", 0),
+        "testing": s_map.get("Testing", 0),
     }
     
     issues_list = [i.to_dict(include_details=False) for i in issues]

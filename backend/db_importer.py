@@ -35,7 +35,7 @@ def clean_date(val):
     except Exception:
         return None
 
-def ensure_dataset_imported():
+def ensure_dataset_imported(force: bool = False):
     """Idempotently synchronizes users, workflow states, projects, sprints and issues into PostgreSQL."""
     current_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
@@ -60,8 +60,19 @@ def ensure_dataset_imported():
     except Exception as e:
         print(f'[INFO] Table creation notice: {e}')
 
-    hashed_pwd = generate_password_hash(DEFAULT_DEMO_PASSWORD)
     conn = db.engine.connect()
+    if not force:
+        try:
+            u_count = conn.execute(text("SELECT count(*) FROM users WHERE id LIKE 'USR-%'")).scalar() or 0
+            i_count = conn.execute(text("SELECT count(*) FROM issues WHERE id LIKE 'BUG-%'")).scalar() or 0
+            s_count = conn.execute(text("SELECT count(*) FROM sprints WHERE id LIKE 'SP-%'")).scalar() or 0
+            if u_count >= 20 and i_count >= 700 and s_count >= 40:
+                conn.close()
+                return
+        except Exception:
+            pass
+
+    hashed_pwd = generate_password_hash(DEFAULT_DEMO_PASSWORD)
     trans = conn.begin()
     try:
         # Purge obsolete demo/sample entities with non-standard IDs

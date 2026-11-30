@@ -224,6 +224,90 @@ const AFFECTED_MODULES = [
   "Other"
 ];
 
+// In-memory module cache for instant sub-millisecond tab switching
+let cachedDashboardStats = null;
+let cachedDashboardActivity = null;
+
+function DashboardSkeleton({ displayRole, currentDateDisplay }) {
+  return (
+    <div className="dashboard-page" style={{ padding: '24px 28px', maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      {/* Row 1 Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+            <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: '#393442', margin: 0 }}>
+              {displayRole} Dashboard
+            </h1>
+            <span style={{ fontSize: '0.78rem', color: '#817B86', background: '#F5F1EC', padding: '3px 8px', borderRadius: '4px', fontWeight: 600 }}>
+              {currentDateDisplay}
+            </span>
+          </div>
+          <p style={{ color: '#817B86', fontSize: '0.86rem', margin: 0 }}>
+            Real-time workspace overview and defect metrics
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '10px' }}>
+          <div className="skeleton-shimmer" style={{ width: '130px', height: '38px', borderRadius: '8px' }} />
+        </div>
+      </div>
+
+      {/* Row 2: 5 Summary Cards Skeleton */}
+      <div className="dashboard-summary-grid">
+        {[1, 2, 3, 4, 5].map((i) => (
+          <div key={i} style={{ background: '#FFFFFF', borderRadius: '12px', border: '1px solid #EAE5E0', padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="skeleton-shimmer" style={{ width: '70px', height: '14px' }} />
+              <div className="skeleton-shimmer" style={{ width: '28px', height: '28px', borderRadius: '6px' }} />
+            </div>
+            <div className="skeleton-shimmer" style={{ width: '50px', height: '28px', borderRadius: '4px' }} />
+            <div className="skeleton-shimmer" style={{ width: '90px', height: '12px' }} />
+          </div>
+        ))}
+      </div>
+
+      {/* Row 3: Left table (1.85fr) + Right sprint (1fr) */}
+      <div className="dashboard-row-3">
+        <div style={{ background: '#FFFFFF', borderRadius: '14px', border: '1px solid #EAE5E0', padding: '20px', minHeight: '340px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="skeleton-shimmer" style={{ width: '140px', height: '20px' }} />
+            <div className="skeleton-shimmer" style={{ width: '180px', height: '32px' }} />
+          </div>
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '40px' }} />
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '40px' }} />
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '40px' }} />
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '40px' }} />
+        </div>
+
+        <div style={{ background: '#FFFFFF', borderRadius: '14px', border: '1px solid #EAE5E0', padding: '20px', minHeight: '340px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="skeleton-shimmer" style={{ width: '130px', height: '20px' }} />
+            <div className="skeleton-shimmer" style={{ width: '90px', height: '20px' }} />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div className="skeleton-shimmer" style={{ height: '70px', borderRadius: '8px' }} />
+            <div className="skeleton-shimmer" style={{ height: '70px', borderRadius: '8px' }} />
+            <div className="skeleton-shimmer" style={{ height: '70px', borderRadius: '8px' }} />
+            <div className="skeleton-shimmer" style={{ height: '70px', borderRadius: '8px' }} />
+          </div>
+          <div className="skeleton-shimmer" style={{ height: '110px', borderRadius: '8px' }} />
+        </div>
+      </div>
+
+      {/* Row 4: Charts Skeleton */}
+      <div className="dashboard-row-4">
+        <div style={{ background: '#FFFFFF', borderRadius: '14px', border: '1px solid #EAE5E0', padding: '20px', minHeight: '280px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div className="skeleton-shimmer" style={{ width: '160px', height: '20px' }} />
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '220px', borderRadius: '8px' }} />
+        </div>
+        <div style={{ background: '#FFFFFF', borderRadius: '14px', border: '1px solid #EAE5E0', padding: '20px', minHeight: '280px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div className="skeleton-shimmer" style={{ width: '160px', height: '20px' }} />
+          <div className="skeleton-shimmer" style={{ width: '100%', height: '220px', borderRadius: '8px' }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -252,11 +336,11 @@ export default function Dashboard() {
   const [modalProjects, setModalProjects] = useState([]);
   const [modalDevelopers, setModalDevelopers] = useState([]);
 
-  // Dashboard Stats & Sprints
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  // Dashboard Stats & Sprints (Initialized from module cache for 0ms tab navigation)
+  const [data, setData] = useState(() => cachedDashboardStats);
+  const [loading, setLoading] = useState(() => !cachedDashboardStats);
   const [error, setError] = useState('');
-  const [selectedSprintId, setSelectedSprintId] = useState('');
+  const [selectedSprintId, setSelectedSprintId] = useState(() => cachedDashboardStats?.current_sprint?.id || '');
 
   // Slide-out panel state
   const [panelIssueId, setPanelIssueId] = useState(null);
@@ -275,7 +359,7 @@ export default function Dashboard() {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Activity History & Modal
-  const [recentActivity, setRecentActivity] = useState([]);
+  const [recentActivity, setRecentActivity] = useState(() => cachedDashboardActivity || cachedDashboardStats?.recent_activity || []);
   const [showAllActivityModal, setShowAllActivityModal] = useState(false);
   const [allActivityList, setAllActivityList] = useState([]);
   const [loadingAllActivity, setLoadingAllActivity] = useState(false);
@@ -360,8 +444,13 @@ export default function Dashboard() {
       else if (selectedSprintId && projectIdOverride === undefined) params.sprint_id = selectedSprintId;
 
       const stats = await api.getDashboardStats(params);
+      cachedDashboardStats = stats;
       setData(stats);
 
+      if (stats.recent_activity) {
+        cachedDashboardActivity = stats.recent_activity;
+        setRecentActivity(stats.recent_activity);
+      }
       if (stats.recent_comments) {
         setRecentComments(stats.recent_comments);
       }
@@ -381,6 +470,7 @@ export default function Dashboard() {
   const loadRecentActivity = async () => {
     try {
       const act = await api.getRecentActivity({ limit: 5 });
+      cachedDashboardActivity = act || [];
       setRecentActivity(act || []);
     } catch (err) {
       console.warn('Failed to load recent activity:', err);
@@ -439,18 +529,17 @@ export default function Dashboard() {
     }
   };
 
-  // Initial Load
+  // Initial Load - Progressive loading: load core stats first, background DevOps stats
   useEffect(() => {
-    setLoading(true);
+    if (!cachedDashboardStats) {
+      setLoading(true);
+    }
     setError('');
-    Promise.all([
-      loadDashboardStats(),
-      loadRecentActivity(),
-      loadCommentsAndAttachments(),
-      loadDevOpsStats()
-    ]).finally(() => {
+    loadDashboardStats().finally(() => {
       setLoading(false);
     });
+    // Load DevOps stats asynchronously in background so page renders immediately
+    loadDevOpsStats();
   }, [user?.id, user?.role]);
 
   // Reload issues whenever page or filters change
@@ -567,15 +656,8 @@ export default function Dashboard() {
     loadCommentsAndAttachments();
   };
 
-  if (loading) {
-    return (
-      <div className="loading-container" style={{ minHeight: '50vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-        <div className="spinner"></div>
-        <p style={{ marginTop: '12px', color: '#817B86', fontSize: '0.88rem', fontWeight: 600 }}>
-          Loading your {displayRole} workspace...
-        </p>
-      </div>
-    );
+  if (loading && !data) {
+    return <DashboardSkeleton displayRole={displayRole} currentDateDisplay={currentDateDisplay} />;
   }
 
   if (error) {

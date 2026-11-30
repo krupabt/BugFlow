@@ -1563,3 +1563,22 @@ body {
     gap: 16px;
   }
 }
+
+/* ==========================================================================
+   Smooth Skeleton Loader Tokens
+   ========================================================================== */
+@keyframes bugflow-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #F5F1EC 25%, #EAE5E0 50%, #F5F1EC 75%);
+  background-size: 200% 100%;
+  animation: bugflow-shimmer 1.5s infinite ease-in-out;
+  border-radius: 8px;
+}

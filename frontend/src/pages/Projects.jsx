@@ -16,6 +16,9 @@ import {
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 
+let cachedProjectsData = null;
+let cachedPmList = null;
+
 export default function Projects() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -27,8 +30,8 @@ export default function Projects() {
   const isTester = normRole === 'TESTER';
   const canManageProject = isAdmin || isPM;
 
-  const [projects, setProjects] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [projects, setProjects] = useState(() => cachedProjectsData || []);
+  const [loading, setLoading] = useState(() => !cachedProjectsData);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -40,7 +43,7 @@ export default function Projects() {
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editModalProject, setEditModalProject] = useState(null);
-  const [pmList, setPmList] = useState([]);
+  const [pmList, setPmList] = useState(() => cachedPmList || []);
 
   // Form states
   const [projectName, setProjectName] = useState('');
@@ -48,9 +51,10 @@ export default function Projects() {
   const [selectedPm, setSelectedPm] = useState('');
 
   const loadProjects = async () => {
-    setLoading(true);
+    if (!cachedProjectsData) setLoading(true);
     try {
       const data = await api.getProjects({ include_stats: true });
+      cachedProjectsData = data;
       setProjects(data);
     } catch (err) {
       setError(err.message || 'Failed to load projects');
@@ -62,12 +66,15 @@ export default function Projects() {
   useEffect(() => {
     loadProjects();
     async function fetchPMs() {
+      if (cachedPmList) setPmList(cachedPmList);
       try {
         const users = await api.getUsers();
-        setPmList(users.filter(u => {
+        const pms = users.filter(u => {
           const r = (u.role || '').toUpperCase().replace(/ /g, '_');
           return r === 'PROJECT_MANAGER' || r === 'ADMIN';
-        }));
+        });
+        cachedPmList = pms;
+        setPmList(pms);
       } catch (err) {
         console.error('Failed to load PMs:', err);
       }

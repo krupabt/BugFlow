@@ -38,9 +38,21 @@ export function formatRole(role) {
 }
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
   const [token, setToken] = useState(() => localStorage.getItem('bugflow_token'));
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState(() => {
+    try {
+      const stored = localStorage.getItem('bugflow_user');
+      return stored ? JSON.parse(stored) : null;
+    } catch {
+      return null;
+    }
+  });
+  // Fast-path: if token and user already exist in localStorage, do not block initial render!
+  const [loading, setLoading] = useState(() => {
+    const hasToken = !!localStorage.getItem('bugflow_token');
+    const hasUser = !!localStorage.getItem('bugflow_user');
+    return hasToken && !hasUser;
+  });
 
   useEffect(() => {
     async function loadUser() {
@@ -48,10 +60,13 @@ export function AuthProvider({ children }) {
         try {
           const res = await api.getMe();
           setUser(res.user);
+          localStorage.setItem('bugflow_user', JSON.stringify(res.user));
         } catch (err) {
           console.warn('Session expired or invalid token:', err);
           logout();
         }
+      } else {
+        localStorage.removeItem('bugflow_user');
       }
       setLoading(false);
     }
@@ -61,6 +76,7 @@ export function AuthProvider({ children }) {
   const login = async (username, password) => {
     const res = await api.login(username, password);
     localStorage.setItem('bugflow_token', res.access_token);
+    localStorage.setItem('bugflow_user', JSON.stringify(res.user));
     setToken(res.access_token);
     setUser(res.user);
     return res.user;
@@ -69,6 +85,7 @@ export function AuthProvider({ children }) {
   const register = async (userData) => {
     const res = await api.register(userData);
     localStorage.setItem('bugflow_token', res.access_token);
+    localStorage.setItem('bugflow_user', JSON.stringify(res.user));
     setToken(res.access_token);
     setUser(res.user);
     return res.user;
@@ -81,6 +98,7 @@ export function AuthProvider({ children }) {
       // Ignore network errors on logout
     }
     localStorage.removeItem('bugflow_token');
+    localStorage.removeItem('bugflow_user');
     setToken(null);
     setUser(null);
   };

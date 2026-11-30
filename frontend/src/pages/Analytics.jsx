@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 
+let cachedDetailedAnalytics = null;
+
 export default function Analytics() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -44,15 +46,15 @@ export default function Analytics() {
   const [endDate, setEndDate] = useState('');
 
   // Data state
-  const [analyticsData, setAnalyticsData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [analyticsData, setAnalyticsData] = useState(() => cachedDetailedAnalytics);
+  const [loading, setLoading] = useState(() => !cachedDetailedAnalytics);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   // Fetch detailed analytics from PostgreSQL via Flask API
   const fetchAnalytics = async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!cachedDetailedAnalytics) setLoading(true);
     setError('');
 
     try {
@@ -67,6 +69,7 @@ export default function Analytics() {
 
       const res = await api.getDetailedAnalytics(params);
       if (res && res.data) {
+        cachedDetailedAnalytics = res.data;
         setAnalyticsData(res.data);
       } else {
         throw new Error('No analytics data received');

@@ -19,11 +19,14 @@ class Sprint(db.Model):
     issues = db.relationship("Issue", backref="sprint", lazy="dynamic")
     creator = db.relationship("User", foreign_keys=[created_by])
     
-    def to_dict(self, include_issues=False):
+    def to_dict(self, include_issues=False, counts=None):
         from models.issue import Issue
-        total_issues = self.issues.count()
-        completed_issues = self.issues.filter(Issue.status.in_(["Resolved", "Closed"])).count()
-        in_progress_issues = self.issues.filter(Issue.status.in_(["In Progress", "Testing"])).count()
+        if counts is not None:
+            total_issues, completed_issues, in_progress_issues = counts
+        else:
+            total_issues = self.issues.count()
+            completed_issues = self.issues.filter(Issue.status.in_(["Resolved", "Closed"])).count()
+            in_progress_issues = self.issues.filter(Issue.status.in_(["In Progress", "Testing"])).count()
         remaining_issues = max(0, total_issues - completed_issues)
         progress = round((completed_issues / total_issues * 100), 1) if total_issues > 0 else 0.0
 

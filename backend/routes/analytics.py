@@ -48,12 +48,15 @@ def build_project_analytics(project, user, role, start_date=None, end_date=None)
     if end_date:
         base_query = base_query.filter(sa.func.coalesce(Issue.created_date, sa.cast(Issue.created_at, sa.Date)) <= end_date)
 
-    total_issues = base_query.count()
-    open_count = base_query.filter(Issue.status == "Open").count()
-    in_prog_count = base_query.filter(Issue.status == "In Progress").count()
-    testing_count = base_query.filter(Issue.status == "Testing").count()
-    resolved_count = base_query.filter(Issue.status == "Resolved").count()
-    closed_count = base_query.filter(Issue.status == "Closed").count()
+    # Single grouped query for status counts
+    status_counts_rows = base_query.with_entities(Issue.status, sa.func.count(Issue.id)).group_by(Issue.status).all()
+    status_map = {row[0]: row[1] for row in status_counts_rows if row[0]}
+    open_count = status_map.get("Open", 0)
+    in_prog_count = status_map.get("In Progress", 0)
+    testing_count = status_map.get("Testing", 0)
+    resolved_count = status_map.get("Resolved", 0)
+    closed_count = status_map.get("Closed", 0)
+    total_issues = sum(status_map.values())
     total_resolved = resolved_count + closed_count
 
     # 1. Status Distribution (Donut Chart)
@@ -76,13 +79,23 @@ def build_project_analytics(project, user, role, start_date=None, end_date=None)
             "color": STATUS_PALETTE.get(s, "#817B86")
         })
 
-    # 2. Defect Trend Analysis (Monthly Line Chart: Created vs Resolved)
-    # Query all issues in project to aggregate monthly
-    all_project_issues = base_query.all()
+    # 2. Defect Trend Analysis & Resolution Duration (Lightweight with_entities query, no heavy ORM hydration)
+    issue_tuples = (
+        base_query.with_entities(
+            Issue.id,
+            Issue.status,
+            Issue.created_date,
+            Issue.created_at,
+            Issue.resolved_date,
+            Issue.updated_date,
+            Issue.resolution_time_hours
+        ).all()
+    )
     months_map = {}
+    duration_hours = []
     
-    for iss in all_project_issues:
-        c_dt = iss.created_date or (iss.created_at.date() if iss.created_at else None)
+    for i_id, i_status, i_created_date, i_created_at, i_resolved_date, i_updated_date, i_res_hours in issue_tuples:
+        c_dt = i_created_date or (i_created_at.date() if i_created_at else None)
         if c_dt:
             m_key = c_dt.strftime("%Y-%m")
             if m_key not in months_map:
@@ -94,8 +107,8 @@ def build_project_analytics(project, user, role, start_date=None, end_date=None)
                 }
             months_map[m_key]["created"] += 1
 
-        if iss.status in ["Resolved", "Closed"]:
-            r_dt = iss.resolved_date or (iss.updated_date if iss.status in ["Resolved", "Closed"] else None) or c_dt
+        if i_status in ["Resolved", "Closed"]:
+            r_dt = i_resolved_date or (i_updated_date if i_status in ["Resolved", "Closed"] else None) or c_dt
             if r_dt:
                 m_key = r_dt.strftime("%Y-%m")
                 if m_key not in months_map:
@@ -106,6 +119,12 @@ def build_project_analytics(project, user, role, start_date=None, end_date=None)
                         "resolved": 0
                     }
                 months_map[m_key]["resolved"] += 1
+
+            if i_res_hours is not None and float(i_res_hours) > 0:
+                duration_hours.append(float(i_res_hours))
+            elif c_dt and r_dt:
+                diff = (r_dt - c_dt).days * 24.0
+                duration_hours.append(max(diff, 2.0))
 
     sorted_trend = [months_map[k] for k in sorted(months_map.keys())]
     if not sorted_trend:
@@ -137,16 +156,7 @@ def build_project_analytics(project, user, role, start_date=None, end_date=None)
         })
 
     # 4. Key Software Quality Metrics
-    # A. Average Resolution Time
-    resolved_issues_list = [i for i in all_project_issues if i.status in ["Resolved", "Closed"]]
-    duration_hours = []
-    for r_iss in resolved_issues_list:
-        if r_iss.resolution_time_hours is not None and float(r_iss.resolution_time_hours) > 0:
-            duration_hours.append(float(r_iss.resolution_time_hours))
-        elif r_iss.created_date and r_iss.resolved_date:
-            diff = (r_iss.resolved_date - r_iss.created_date).days * 24.0
-            duration_hours.append(max(diff, 2.0))
-
+    # A. Average Resolution Time (Computed during issue_tuples single pass above)
     if duration_hours:
         avg_hours = round(sum(duration_hours) / len(duration_hours), 1)
         avg_days = round(avg_hours / 24.0, 1)
