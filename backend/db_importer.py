@@ -60,18 +60,18 @@ def ensure_dataset_imported(force: bool = False):
     except Exception as e:
         print(f'[INFO] Table creation notice: {e}')
 
-    conn = db.engine.connect()
     if not force:
-        try:
-            u_count = conn.execute(text("SELECT count(*) FROM users WHERE id LIKE 'USR-%'")).scalar() or 0
-            i_count = conn.execute(text("SELECT count(*) FROM issues WHERE id LIKE 'BUG-%'")).scalar() or 0
-            s_count = conn.execute(text("SELECT count(*) FROM sprints WHERE id LIKE 'SP-%'")).scalar() or 0
-            if u_count >= 20 and i_count >= 700 and s_count >= 40:
-                conn.close()
-                return
-        except Exception:
-            pass
+        with db.engine.connect() as check_conn:
+            try:
+                u_count = check_conn.execute(text("SELECT count(*) FROM users WHERE id LIKE 'USR-%'")).scalar() or 0
+                i_count = check_conn.execute(text("SELECT count(*) FROM issues WHERE id LIKE 'BUG-%'")).scalar() or 0
+                s_count = check_conn.execute(text("SELECT count(*) FROM sprints WHERE id LIKE 'SP-%'")).scalar() or 0
+                if u_count >= 20 and i_count >= 700 and s_count >= 40:
+                    return
+            except Exception:
+                pass
 
+    conn = db.engine.connect()
     hashed_pwd = generate_password_hash(DEFAULT_DEMO_PASSWORD)
     trans = conn.begin()
     try:

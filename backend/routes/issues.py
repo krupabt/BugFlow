@@ -22,8 +22,14 @@ from services.access_control import (
 
 issues_bp = Blueprint("issues", __name__, url_prefix="/api/issues")
 
-UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads")
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+if os.getenv("VERCEL"):
+    UPLOAD_FOLDER = "/tmp/bugflow_uploads"
+else:
+    UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads")
+try:
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+except OSError:
+    pass
 
 ALLOWED_EXTENSIONS = {
     'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg',

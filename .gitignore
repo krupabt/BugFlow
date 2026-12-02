@@ -42,3 +42,5 @@ backend/uploads/*
 # Local database dumps
 *.sql
 
+.vercel
+.env*
