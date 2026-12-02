@@ -23,11 +23,15 @@ class Config:
     # Encode password to handle special characters safely
     _encoded_password = urllib.parse.quote_plus(DB_PASSWORD) if DB_PASSWORD else ""
     _auth = f"{DB_USER}:{_encoded_password}@" if _encoded_password else f"{DB_USER}@"
-    
-    SQLALCHEMY_DATABASE_URI = os.getenv(
-        "DATABASE_URL",
-        f"postgresql+psycopg2://{_auth}{DB_HOST}:{DB_PORT}/{DB_NAME}"
-    )
+
+    _raw_db_url = os.getenv("DATABASE_URL")
+    if _raw_db_url:
+        if _raw_db_url.startswith("postgres://"):
+            _raw_db_url = _raw_db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+        elif _raw_db_url.startswith("postgresql://"):
+            _raw_db_url = _raw_db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+
+    SQLALCHEMY_DATABASE_URI = _raw_db_url or f"postgresql+psycopg2://{_auth}{DB_HOST}:{DB_PORT}/{DB_NAME}"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,

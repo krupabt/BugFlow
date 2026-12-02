@@ -17,13 +17,23 @@ def create_app(config_class=Config):
     # Initialize extensions with PostgreSQL & JWT
     db.init_app(app)
     jwt.init_app(app)
+
+    raw_origins = [o.strip() for o in (app.config.get("CORS_ORIGIN") or "").split(",") if o.strip()]
+    allowed_origins = list(dict.fromkeys([
+        *raw_origins,
+        "https://bugflow-nu.vercel.app",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]))
+
     cors.init_app(
         app,
         resources={
             r"/api/*": {
-                "origins": "*",
+                "origins": allowed_origins,
                 "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-                "allow_headers": ["Content-Type", "Authorization"]
+                "allow_headers": ["Content-Type", "Authorization"],
+                "supports_credentials": True,
             }
         }
     )
@@ -58,11 +68,22 @@ def create_app(config_class=Config):
     # Health check endpoint
     @app.route("/api/health", methods=["GET"])
     def health_check():
-        return jsonify({
-            "status": "healthy",
-            "service": "BugFlow API",
-            "version": "1.0.0"
-        }), 200
+        try:
+            import sqlalchemy as sa
+            db.session.execute(sa.text("SELECT 1"))
+            return jsonify({
+                "status": "healthy",
+                "service": "BugFlow API",
+                "version": "1.0.0",
+                "database": "connected"
+            }), 200
+        except Exception:
+            return jsonify({
+                "status": "degraded",
+                "service": "BugFlow API",
+                "version": "1.0.0",
+                "database": "disconnected"
+            }), 503
 
     # Ensure dataset is synchronized with PostgreSQL on startup
     with app.app_context():
