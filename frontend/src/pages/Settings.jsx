@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings as SettingsIcon, Shield, Database, Server, User } from 'lucide-react';
+import { Settings as SettingsIcon, Shield, Database, Server, User, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function Settings() {
@@ -61,6 +61,17 @@ export default function Settings() {
             <div>
               <span style={{ color: '#74748B', display: 'block', fontSize: '0.78rem', fontWeight: 600 }}>Workflow Pipeline</span>
               <span>Open → In Progress → Testing → Resolved → Closed</span>
+            </div>
+            <div style={{ paddingTop: '8px', borderTop: '1px solid #EAE5E0' }}>
+              <span style={{ color: '#74748B', display: 'block', fontSize: '0.78rem', fontWeight: 600, marginBottom: '6px' }}>Connect</span>
+              <a
+                href="mailto:krupabt83@gmail.com"
+                className="btn btn-primary"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', textDecoration: 'none', fontSize: '0.84rem' }}
+              >
+                <Mail size={15} />
+                <span>Email Me (krupabt83@gmail.com)</span>
+              </a>
             </div>
           </div>
         </div>

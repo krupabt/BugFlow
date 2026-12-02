@@ -244,7 +244,12 @@ export default function Login() {
               </p>
               <div style={{ padding: '12px', background: '#FAF8F5', border: '1px solid #EAE5E0', borderRadius: '8px', color: '#393442' }}>
                 <div><strong>System Administrator:</strong> Krupa</div>
-                <div style={{ fontSize: '0.8rem', color: '#817B86' }}>Contact: krupa@example.org</div>
+                <div style={{ fontSize: '0.8rem', color: '#817B86', marginTop: '4px' }}>
+                  Connect:{' '}
+                  <a href="mailto:krupabt83@gmail.com" style={{ color: '#6754E8', fontWeight: 600, textDecoration: 'none' }}>
+                    Email Me (krupabt83@gmail.com)
+                  </a>
+                </div>
               </div>
             </div>
             <div className="modal-footer" style={{ marginTop: '16px', display: 'flex', justifyContent: 'flex-end' }}>

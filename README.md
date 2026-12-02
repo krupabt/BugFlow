@@ -211,3 +211,10 @@ cd frontend; npm run build
 - [Data Dictionary](database/README_data_dictionary.md)
 - [Demo Credentials](DEMO_CREDENTIALS.md)
 - [MIT License](LICENSE) — Copyright (c) 2026 Krupa B T
+
+---
+
+## 11. Connect
+
+- **Email Me:** [krupabt83@gmail.com](mailto:krupabt83@gmail.com)
+- **GitHub:** [https://github.com/krupabt/BugFlow](https://github.com/krupabt/BugFlow)
