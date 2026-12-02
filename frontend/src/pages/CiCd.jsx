@@ -344,7 +344,14 @@ export default function CiCd() {
             <div>
               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Run Identifier</div>
               <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#2563EB', fontFamily: 'monospace' }}>
-                {activeRun?.run_id || '#1042'}
+                {activeRun ? (activeRun.run_id || `#${activeRun.run_number || activeRun.id}`) : 'No runs'}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Execution Source</div>
+              <div style={{ fontSize: '0.88rem', fontWeight: 700, color: activeRun?.commit_id === 'local_exec' ? '#D97706' : '#059669' }}>
+                {activeRun ? (activeRun.commit_id === 'local_exec' || activeRun.source === 'local_test_runner' ? 'Local Pytest Runner' : 'GitHub Actions API') : '—'}
               </div>
             </div>
 
@@ -352,7 +359,7 @@ export default function CiCd() {
               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Branch</div>
               <div style={{ fontSize: '0.92rem', fontWeight: 600, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <GitBranch size={14} color="#059669" />
-                <code>{activeRun?.branch || 'main'}</code>
+                <code>{activeRun?.branch || selectedBranch}</code>
               </div>
             </div>
 
@@ -360,14 +367,14 @@ export default function CiCd() {
               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Duration</div>
               <div style={{ fontSize: '0.92rem', fontWeight: 600, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <Clock size={14} color="#D97706" />
-                <span>{activeRun?.duration_display || '1m 24s'}</span>
+                <span>{activeRun ? (activeRun.duration_display || (activeRun.duration_seconds ? `${activeRun.duration_seconds}s` : '—')) : '—'}</span>
               </div>
             </div>
 
             <div>
               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Triggered By</div>
               <div style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0F172A' }}>
-                {activeRun?.triggered_by || 'Krupa B T (Admin)'}
+                {activeRun?.triggered_by || '—'}
               </div>
             </div>
           </div>
@@ -376,15 +383,23 @@ export default function CiCd() {
             <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginBottom: '4px' }}>
               Commit Information
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-              <code style={{ background: '#EDE9FE', color: '#6D28D9', padding: '2px 6px', borderRadius: '4px', fontSize: '0.78rem', fontWeight: 700 }}>
-                {activeRun?.short_sha || 'a9a51df'}
-              </code>
-              <span style={{ fontSize: '0.78rem', color: '#475569' }}>by {activeRun?.commit_author || 'Krupa B T'}</span>
-            </div>
-            <div style={{ fontSize: '0.82rem', color: '#1E293B', fontWeight: 500, lineHeight: 1.4 }}>
-              {activeRun?.commit_message || 'Automated verification execution'}
-            </div>
+            {activeRun ? (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <code style={{ background: '#EDE9FE', color: '#6D28D9', padding: '2px 6px', borderRadius: '4px', fontSize: '0.78rem', fontWeight: 700 }}>
+                    {activeRun.short_sha || (activeRun.commit_id || '').slice(0, 7) || '—'}
+                  </code>
+                  <span style={{ fontSize: '0.78rem', color: '#475569' }}>by {activeRun.commit_author || 'Developer'}</span>
+                </div>
+                <div style={{ fontSize: '0.82rem', color: '#1E293B', fontWeight: 500, lineHeight: 1.4 }}>
+                  {activeRun.commit_message || 'Workflow execution'}
+                </div>
+              </>
+            ) : (
+              <div style={{ fontSize: '0.82rem', color: '#64748B' }}>
+                No workflow runs recorded yet. Trigger a GitHub Actions workflow or run local pytest.
+              </div>
+            )}
           </div>
         </div>
 
@@ -470,7 +485,7 @@ export default function CiCd() {
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <ShieldCheck size={20} color="#059669" />
-              Verified Automated Test Results ({testResultsData.length || 14} Suites Executed)
+              Verified Automated Test Results ({testResultsData.length} Suites Recorded)
             </h3>
             <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
               Executed pytest test suites across authentication, issue creation, analytics, dashboard, and GitHub APIs

@@ -52,16 +52,24 @@ def list_workflow_runs():
     # Check live GitHub Actions runs
     result = GitHubService.get_actions_runs(limit=limit, branch=branch, force_refresh=refresh)
     if result.get("connected") and len(result.get("runs", [])) > 0:
+        for r in result.get("runs", []):
+            r.setdefault("source", "github_actions")
+        result["source"] = "github_actions"
         return jsonify(result), 200
 
-    # If GitHub is not connected or no live runs returned, check verified runs in PostgreSQL
+    # If GitHub is not connected or no live runs returned, check verified local runs in PostgreSQL
     db_runs = CiCdWorkflowRun.query.order_by(CiCdWorkflowRun.started_at.desc()).limit(limit).all()
     if db_runs:
+        serialized = []
+        for r in db_runs:
+            d = r.to_dict()
+            d["source"] = "local_test_runner" if r.commit_id == "local_exec" else "database_verified"
+            serialized.append(d)
         return jsonify({
             "connected": result.get("connected", False),
-            "runs": [r.to_dict() for r in db_runs],
-            "count": len(db_runs),
-            "source": "database_verified"
+            "runs": serialized,
+            "count": len(serialized),
+            "source": "local_test_runner"
         }), 200
 
     # Truthful empty state

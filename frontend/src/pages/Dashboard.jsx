@@ -1857,7 +1857,9 @@ export default function Dashboard() {
                           CI/CD Pipeline Status
                         </h3>
                         <span style={{ fontSize: '0.74rem', color: '#64748B' }}>
-                          Workflow: {cicdInfo?.workflow_name || 'BugFlow CI/CD Pipeline'} ({cicdInfo?.run_id || '#1042'})
+                          {cicdInfo
+                            ? `Workflow: ${cicdInfo.workflow_name || 'GitHub Actions'} (${cicdInfo.run_id || `#${cicdInfo.run_number || cicdInfo.id}`})`
+                            : 'No workflow runs recorded yet'}
                         </span>
                       </div>
                     </div>
@@ -1867,58 +1869,64 @@ export default function Dashboard() {
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '5px',
-                        background: '#ECFDF5',
-                        color: '#059669',
-                        border: '1px solid #A7F3D0',
+                        background: !cicdInfo ? '#F1F5F9' : (cicdInfo.status === 'SUCCESS' ? '#ECFDF5' : '#FEF2F2'),
+                        color: !cicdInfo ? '#64748B' : (cicdInfo.status === 'SUCCESS' ? '#059669' : '#DC2626'),
+                        border: `1px solid ${!cicdInfo ? '#CBD5E1' : (cicdInfo.status === 'SUCCESS' ? '#A7F3D0' : '#FECACA')}`,
                         padding: '3px 10px',
                         borderRadius: '9999px',
                         fontSize: '0.75rem',
                         fontWeight: 700
                       }}
                     >
-                      <CheckCircle2 size={13} color="#059669" />
-                      Passing
+                      <CheckCircle2 size={13} color={!cicdInfo ? '#64748B' : (cicdInfo.status === 'SUCCESS' ? '#059669' : '#DC2626')} />
+                      {cicdInfo ? (cicdInfo.status === 'SUCCESS' ? 'Passing' : cicdInfo.status) : 'No Runs'}
                     </span>
                   </div>
 
                   {/* 4 Pipeline Stages Progression Chips */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', margin: '10px 0' }}>
                     {[
-                      { name: 'Code Push', pass: true },
-                      { name: 'Build & Test', pass: true },
-                      { name: 'Tests Passed', pass: true },
-                      { name: 'Deployment', pass: true }
-                    ].map((stg, i) => (
+                      { name: 'Code Push', pass: cicdInfo?.stage_code_push === 'SUCCESS' || cicdInfo?.status === 'SUCCESS' },
+                      { name: 'Build & Test', pass: cicdInfo?.stage_build_test === 'SUCCESS' || cicdInfo?.status === 'SUCCESS' },
+                      { name: 'Tests Passed', pass: cicdInfo?.stage_tests_passed === 'SUCCESS' || cicdInfo?.status === 'SUCCESS' },
+                      { name: 'Deployment', pass: cicdInfo?.stage_deployment === 'SUCCESS' }
+                    ].map((stg) => (
                       <div
                         key={stg.name}
                         style={{
-                          background: '#F0FDF4',
-                          border: '1px solid #BBF7D0',
+                          background: stg.pass ? '#F0FDF4' : '#F8FAFC',
+                          border: `1px solid ${stg.pass ? '#BBF7D0' : '#E2E8F0'}`,
                           borderRadius: '6px',
                           padding: '6px 4px',
                           textAlign: 'center'
                         }}
                       >
-                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#166534', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <div style={{ fontSize: '0.68rem', fontWeight: 700, color: stg.pass ? '#166534' : '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {stg.name}
                         </div>
-                        <div style={{ fontSize: '0.72rem', color: '#15803D', fontWeight: 800, marginTop: '2px' }}>
-                          ✓ Pass
+                        <div style={{ fontSize: '0.72rem', color: stg.pass ? '#15803D' : '#64748B', fontWeight: 800, marginTop: '2px' }}>
+                          {stg.pass ? '✓ Pass' : '—'}
                         </div>
                       </div>
                     ))}
                   </div>
 
                   <div style={{ fontSize: '0.78rem', color: '#475569', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span>Execution Duration: <strong>{cicdInfo?.duration_display || '1m 24s'}</strong></span>
-                    <span>•</span>
-                    <span>Automated Suites: <strong>5/5 Passed</strong></span>
+                    {cicdInfo ? (
+                      <>
+                        <span>Duration: <strong>{cicdInfo.duration_display || (cicdInfo.duration_seconds ? `${cicdInfo.duration_seconds}s` : '—')}</strong></span>
+                        <span>•</span>
+                        <span>Source: <strong>{cicdInfo.commit_id === 'local_exec' ? 'Local Pytest' : 'GitHub Actions'}</strong></span>
+                      </>
+                    ) : (
+                      <span>Trigger a GitHub Actions workflow or run automated tests to see live status.</span>
+                    )}
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #F1F5F9', paddingTop: '12px' }}>
                   <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                    Environment: <strong style={{ color: '#059669' }}>Production</strong>
+                    Branch: <strong style={{ color: '#059669' }}>{cicdInfo?.branch || 'main'}</strong>
                   </span>
                   <Link
                     to="/cicd"
