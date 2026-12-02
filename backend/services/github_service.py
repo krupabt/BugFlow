@@ -234,23 +234,8 @@ class GitHubService:
         integration.last_error = None
         db.session.commit()
 
-        # Count linked issues in database and live commit references
-        explicit_issue_ids = {
-            row[0] for row in db.session.query(IssueCommitLink.issue_id).distinct().all() if row[0]
-        }
-        latest_commit = None
-        try:
-            commits_preview = cls.get_commits(limit=30)
-            if commits_preview.get("connected"):
-                commit_items = commits_preview.get("commits") or []
-                if commit_items:
-                    latest_commit = commit_items[0]
-                for c in commit_items:
-                    if c.get("issue_id"):
-                        explicit_issue_ids.add(c["issue_id"])
-        except Exception:
-            pass
-        linked_issues_count = len(explicit_issue_ids)
+        # Count linked issues in database
+        linked_issues_count = db.session.query(db.func.count(db.distinct(IssueCommitLink.issue_id))).scalar() or 0
 
         status_result = {
             "status": "Connected",
@@ -267,7 +252,6 @@ class GitHubService:
             "open_issues_count": repo_info.get("open_issues_count", 0),
             "stars_count": repo_info.get("stargazers_count", 0),
             "linked_issues_count": linked_issues_count,
-            "latest_commit": latest_commit,
             "last_synced_at": integration.last_synced_at.isoformat()
         }
         cls._set_cache("status", status_result, 300)

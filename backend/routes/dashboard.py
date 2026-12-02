@@ -20,6 +20,42 @@ from services.access_control import (
 
 dashboard_bp = Blueprint("dashboard", __name__, url_prefix="/api/dashboard")
 
+
+def _issue_eager_options():
+    return (
+        db.joinedload(Issue.sprint),
+        db.joinedload(Issue.project),
+        db.joinedload(Issue.reporter),
+        db.joinedload(Issue.creator),
+        db.joinedload(Issue.assignee),
+    )
+
+
+def _serialize_issues_bulk(issues_list):
+    if not issues_list:
+        return []
+    issue_ids = [i.id for i in issues_list]
+    c_counts = dict(
+        db.session.query(IssueComment.issue_id, sa.func.count(IssueComment.id))
+        .filter(IssueComment.issue_id.in_(issue_ids))
+        .group_by(IssueComment.issue_id)
+        .all()
+    )
+    a_counts = dict(
+        db.session.query(IssueAttachment.issue_id, sa.func.count(IssueAttachment.id))
+        .filter(IssueAttachment.issue_id.in_(issue_ids))
+        .group_by(IssueAttachment.issue_id)
+        .all()
+    )
+    return [
+        i.to_dict(
+            include_details=False,
+            comments_count=c_counts.get(i.id, 0),
+            attachments_count=a_counts.get(i.id, 0),
+        )
+        for i in issues_list
+    ]
+
 @dashboard_bp.route("/stats", methods=["GET"])
 @jwt_required()
 def get_stats():
@@ -198,12 +234,18 @@ def get_stats():
             target_sprint = sprint_with_issues or base_sprint_query.order_by(Sprint.project_id.asc(), Sprint.start_date.asc(), Sprint.id.asc()).first()
 
     if target_sprint:
-        # Accurate calculation from PostgreSQL data
-        s_issues = target_sprint.issues.order_by(Issue.id.asc()).all()
-        todo_list = [i.to_dict() for i in s_issues if i.status == "Open"]
-        progress_list = [i.to_dict() for i in s_issues if i.status == "In Progress"]
-        testing_list = [i.to_dict() for i in s_issues if i.status == "Testing"]
-        done_list = [i.to_dict() for i in s_issues if i.status in ["Resolved", "Closed"]]
+        # Accurate calculation from PostgreSQL data with eager-loaded relations
+        s_issues = (
+            Issue.query.filter(Issue.sprint_id == target_sprint.id)
+            .options(*_issue_eager_options())
+            .order_by(Issue.id.asc())
+            .all()
+        )
+        serialized_sprint_issues = _serialize_issues_bulk(s_issues)
+        todo_list = [d for d in serialized_sprint_issues if d["status"] == "Open"]
+        progress_list = [d for d in serialized_sprint_issues if d["status"] == "In Progress"]
+        testing_list = [d for d in serialized_sprint_issues if d["status"] == "Testing"]
+        done_list = [d for d in serialized_sprint_issues if d["status"] in ["Resolved", "Closed"]]
 
         t_cnt = len(s_issues)
         d_cnt = len(done_list)
@@ -339,20 +381,20 @@ def get_stats():
     elif role_raw == "DEVELOPER":
         response_data["cards"] = summary_cards[:4]
         response_data["primary_stats"] = summary_cards[:4]
-        dev_issues = scoped_issues.order_by(Issue.updated_at.desc().nullslast()).limit(15).all()
-        response_data["assigned_issues_list"] = [i.to_dict() for i in dev_issues]
+        dev_issues = scoped_issues.options(*_issue_eager_options()).order_by(Issue.updated_at.desc().nullslast()).limit(15).all()
+        response_data["assigned_issues_list"] = _serialize_issues_bulk(dev_issues)
 
     elif role_raw == "TESTER":
         response_data["cards"] = summary_cards[:4]
         response_data["primary_stats"] = summary_cards[:4]
-        testing_list = scoped_issues.filter_by(status="Testing").order_by(Issue.updated_at.desc().nullslast()).limit(10).all()
-        response_data["awaiting_testing_list"] = [i.to_dict() for i in testing_list]
-        recent_rep = scoped_issues.order_by(Issue.created_date.desc().nullslast(), Issue.created_at.desc().nullslast()).limit(15).all()
-        response_data["recent_reported_issues"] = [i.to_dict() for i in recent_rep]
+        testing_list = scoped_issues.filter_by(status="Testing").options(*_issue_eager_options()).order_by(Issue.updated_at.desc().nullslast()).limit(10).all()
+        response_data["awaiting_testing_list"] = _serialize_issues_bulk(testing_list)
+        recent_rep = scoped_issues.options(*_issue_eager_options()).order_by(Issue.created_date.desc().nullslast(), Issue.created_at.desc().nullslast()).limit(15).all()
+        response_data["recent_reported_issues"] = _serialize_issues_bulk(recent_rep)
 
     # Shared Recent Issues
-    recent_issues = scoped_issues.order_by(Issue.created_date.desc().nullslast(), Issue.created_at.desc().nullslast()).limit(10).all()
-    response_data["recent_issues"] = [i.to_dict() for i in recent_issues]
+    recent_issues = scoped_issues.options(*_issue_eager_options()).order_by(Issue.created_date.desc().nullslast(), Issue.created_at.desc().nullslast()).limit(10).all()
+    response_data["recent_issues"] = _serialize_issues_bulk(recent_issues)
 
     # Recent Comments (Role-scoped with eager loading to prevent N+1 queries)
     if role_raw in ["ADMIN", "ADMINISTRATOR"]:
@@ -572,7 +614,12 @@ def get_stats():
         recent_act_query = recent_act_query.join(
             scoped_sub_act, IssueStatusHistory.issue_id == scoped_sub_act.c.id
         )
-    recent_acts = recent_act_query.order_by(IssueStatusHistory.created_at.desc(), IssueStatusHistory.id.desc()).limit(8).all()
+    recent_acts = (
+        recent_act_query.options(db.joinedload(IssueStatusHistory.issue), db.joinedload(IssueStatusHistory.changed_by))
+        .order_by(IssueStatusHistory.created_at.desc(), IssueStatusHistory.id.desc())
+        .limit(8)
+        .all()
+    )
     response_data["recent_activity"] = [a.to_dict() for a in recent_acts]
 
     # Project-wise issue count - Direct join on scoped_issues

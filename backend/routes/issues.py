@@ -222,7 +222,36 @@ def get_issues():
     query = query.order_by(order_clause)
     
     total = query.count()
-    issues = query.offset((page - 1) * per_page).limit(per_page).all()
+    issues = (
+        query.options(
+            db.joinedload(Issue.sprint),
+            db.joinedload(Issue.project),
+            db.joinedload(Issue.reporter),
+            db.joinedload(Issue.creator),
+            db.joinedload(Issue.assignee),
+        )
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .all()
+    )
+
+    # Bulk-load comment and attachment counts for the paginated slice (2 queries instead of 40)
+    issue_ids = [i.id for i in issues]
+    c_counts = {}
+    a_counts = {}
+    if issue_ids:
+        c_counts = dict(
+            db.session.query(IssueComment.issue_id, sa.func.count(IssueComment.id))
+            .filter(IssueComment.issue_id.in_(issue_ids))
+            .group_by(IssueComment.issue_id)
+            .all()
+        )
+        a_counts = dict(
+            db.session.query(IssueAttachment.issue_id, sa.func.count(IssueAttachment.id))
+            .filter(IssueAttachment.issue_id.in_(issue_ids))
+            .group_by(IssueAttachment.issue_id)
+            .all()
+        )
     
     # Calculate scoped summary counts from PostgreSQL for dashboard cards
     base_scoped = get_scoped_issues_query(user, role)
@@ -241,7 +270,14 @@ def get_issues():
         "testing": s_map.get("Testing", 0),
     }
     
-    issues_list = [i.to_dict(include_details=False) for i in issues]
+    issues_list = [
+        i.to_dict(
+            include_details=False,
+            comments_count=c_counts.get(i.id, 0),
+            attachments_count=a_counts.get(i.id, 0),
+        )
+        for i in issues
+    ]
     
     return jsonify({
         "success": True,

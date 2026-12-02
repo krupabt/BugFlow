@@ -1,9 +1,24 @@
 import os
-import pandas as pd
 from datetime import datetime
 from werkzeug.security import generate_password_hash
 from sqlalchemy import text
 from extensions import db
+
+PERFORMANCE_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_issues_project_id ON issues(project_id);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_sprint_id ON issues(sprint_id);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_status ON issues(status);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_assigned_to ON issues(assigned_to);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_reported_by ON issues(reported_by);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_priority ON issues(priority);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_severity ON issues(severity);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_created_at ON issues(created_at);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_created_date ON issues(created_date);",
+    "CREATE INDEX IF NOT EXISTS ix_issues_updated_at ON issues(updated_at);",
+    "CREATE INDEX IF NOT EXISTS ix_sprints_project_id ON sprints(project_id);",
+    "CREATE INDEX IF NOT EXISTS ix_sprints_status ON sprints(status);",
+    "CREATE INDEX IF NOT EXISTS ix_sprints_start_date ON sprints(start_date);",
+]
 
 ROLE_INTERNAL_MAP = {
     'ADMIN': 'ADMIN',
@@ -17,8 +32,13 @@ ROLE_INTERNAL_MAP = {
 DEFAULT_DEMO_PASSWORD = "BugFlow@2026"
 
 def clean_val(val, default=None):
-    if pd.isna(val) or val is None:
+    if val is None:
         return default
+    try:
+        if val != val:  # NaN check without importing pandas
+            return default
+    except Exception:
+        pass
     if isinstance(val, str):
         v = val.strip()
         return v if v != "" else default
@@ -67,10 +87,16 @@ def ensure_dataset_imported(force: bool = False):
                 i_count = check_conn.execute(text("SELECT count(*) FROM issues WHERE id LIKE 'BUG-%'")).scalar() or 0
                 s_count = check_conn.execute(text("SELECT count(*) FROM sprints WHERE id LIKE 'SP-%'")).scalar() or 0
                 if u_count >= 20 and i_count >= 700 and s_count >= 40:
+                    has_idx = check_conn.execute(text("SELECT 1 FROM pg_indexes WHERE indexname = 'ix_issues_project_id'")).scalar()
+                    if not has_idx:
+                        for idx_sql in PERFORMANCE_INDEXES:
+                            check_conn.execute(text(idx_sql))
+                        check_conn.commit()
                     return
             except Exception:
                 pass
 
+    import pandas as pd
     conn = db.engine.connect()
     hashed_pwd = generate_password_hash(DEFAULT_DEMO_PASSWORD)
     trans = conn.begin()

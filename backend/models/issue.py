@@ -60,7 +60,7 @@ class Issue(db.Model):
             return self.resolution_summary or "Resolved"
         return None
 
-    def to_dict(self, include_details=False):
+    def to_dict(self, include_details=False, comments_count=None, attachments_count=None):
         c_date = self.created_date.isoformat() if self.created_date else (self.created_at.date().isoformat() if self.created_at else None)
         u_date = self.updated_date.isoformat() if self.updated_date else (self.updated_at.date().isoformat() if self.updated_at else None)
         r_date = self.resolved_date.isoformat() if self.resolved_date else None
@@ -108,8 +108,8 @@ class Issue(db.Model):
             "resolved_date": r_date,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
-            "comments_count": self.comments.count(),
-            "attachments_count": self.attachments.count()
+            "comments_count": comments_count if comments_count is not None else self.comments.count(),
+            "attachments_count": attachments_count if attachments_count is not None else self.attachments.count()
         }
         if include_details:
             data["comments"] = [c.to_dict() for c in self.comments]

@@ -226,6 +226,10 @@ const AFFECTED_MODULES = [
 
 // In-memory module cache for instant sub-millisecond tab switching
 let cachedDashboardStats = null;
+let cachedDevOpsGithub = null;
+let cachedDevOpsCicd = null;
+let cachedDevOpsTimestamp = 0;
+const DEVOPS_CACHE_TTL_MS = 180000; // 3 minutes
 let cachedDashboardActivity = null;
 
 function DashboardSkeleton({ displayRole, currentDateDisplay }) {
@@ -515,15 +519,28 @@ export default function Dashboard() {
     }
   };
 
-  // Load DevOps Stats (GitHub & CI/CD)
+  // Load DevOps Stats (GitHub & CI/CD) - cached & background-only, never blocks dashboard
   const loadDevOpsStats = async () => {
+    const now = Date.now();
+    if (cachedDevOpsGithub && now - cachedDevOpsTimestamp < DEVOPS_CACHE_TTL_MS) {
+      setGithubInfo(cachedDevOpsGithub);
+      if (cachedDevOpsCicd) setCicdInfo(cachedDevOpsCicd);
+      return;
+    }
     try {
       const [gh, ci] = await Promise.all([
         api.getGithubStatus().catch(() => null),
         api.getCicdLatest().catch(() => null)
       ]);
-      if (gh) setGithubInfo(gh);
-      if (ci?.run) setCicdInfo(ci.run);
+      if (gh) {
+        cachedDevOpsGithub = gh;
+        setGithubInfo(gh);
+      }
+      if (ci?.run) {
+        cachedDevOpsCicd = ci.run;
+        setCicdInfo(ci.run);
+      }
+      cachedDevOpsTimestamp = Date.now();
     } catch (err) {
       console.warn('DevOps stats load warning:', err);
     }
@@ -594,9 +611,12 @@ export default function Dashboard() {
     }
   };
 
+  // Lazy-load Create Issue lookups only when modal is opened
   useEffect(() => {
-    loadCreateLookups();
-  }, []);
+    if (createModalOpen && modalProjects.length === 0) {
+      loadCreateLookups();
+    }
+  }, [createModalOpen]);
 
   useEffect(() => {
     if (searchParams.get('action') === 'create') {
